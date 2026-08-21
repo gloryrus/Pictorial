@@ -1,7 +1,5 @@
-import React, { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
-
-type AppComponent = React.ComponentType;
+import App from "./App";
 
 declare global {
   interface Window {
@@ -13,6 +11,7 @@ declare global {
 function isTauriRuntime() {
   return (
     window.location.protocol === "tauri:" ||
+    window.location.hostname === "tauri.localhost" ||
     Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__)
   );
 }
@@ -32,7 +31,7 @@ function BrowserBlocked() {
       }}
     >
       <div>
-        <h1 style={{ margin: "0 0 8px", fontSize: 22 }}>Pictorial</h1>
+        <h1 style={{ margin: "0 0 8px", fontSize: 22 }}>Pictorial 0.1.1</h1>
         <p style={{ margin: 0, color: "#aaa" }}>
           Это приложение можно запускать только через Pictorial.exe.
         </p>
@@ -42,21 +41,8 @@ function BrowserBlocked() {
 }
 
 function Root() {
-  const [App, setApp] = useState<AppComponent | null>(null);
-  const tauri = isTauriRuntime();
-
-  useEffect(() => {
-    if (!tauri) return;
-    import("./App").then((module) => setApp(() => module.default));
-  }, [tauri]);
-
-  if (!tauri) return <BrowserBlocked />;
-  if (!App) return null;
+  if (!isTauriRuntime()) return <BrowserBlocked />;
   return <App />;
 }
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <Root />
-  </React.StrictMode>,
-);
+ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(<Root />);

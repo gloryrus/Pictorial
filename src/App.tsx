@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { availableMonitors, getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
-import { LogicalSize, PhysicalPosition } from "@tauri-apps/api/dpi";
+import { PhysicalPosition, PhysicalSize } from "@tauri-apps/api/dpi";
 import { useViewer } from "./useViewer";
 import "./App.css";
 
@@ -10,6 +10,7 @@ import {
   clamp,
   distanceToRectSq,
   domRectToRect,
+  FULLSCREEN_DETECTION_GUARD_PX,
   HUD_HIDE_DELAY_MS,
   intersectRects,
   MAX_SCALE,
@@ -56,6 +57,11 @@ const DEFAULT_VIDEO_PREFERENCES: VideoPreferences = {
   playbackRate: 1,
   volume: 1,
 };
+const MEDIA_SIZE_CACHE_LIMIT = 64;
+const VIDEO_TIME_UPDATE_INTERVAL_MS = 200;
+const MIN_COMPACT_WINDOW_WIDTH = 220;
+const MIN_COMPACT_WINDOW_HEIGHT = 120;
+const MENU_EDGE_PADDING = 8;
 
 const isSupportedPlaybackRate = (rate: number): rate is typeof VIDEO_SPEEDS[number] => (
   VIDEO_SPEEDS.includes(rate as typeof VIDEO_SPEEDS[number])
@@ -146,7 +152,6 @@ export default function App() {
   const hudActiveRef = useRef(false);
   const hudHideTimerRef = useRef<number | null>(null);
   const overlayReadyRef = useRef(false);
-  const compactLockRef = useRef(false);
   const overlaySnapshotRef = useRef<OverlaySnapshot | null>(null);
   const didPlaceFirstMediaRef = useRef(false);
   const regionRafRef = useRef<number | null>(null);
@@ -156,9 +161,25 @@ export default function App() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaSizeCacheRef = useRef(new Map<string, Size>());
   const videoPreferencesRef = useRef(initialVideoPreferences);
+  const lastVideoTimeRenderRef = useRef(0);
+  const resumeVideoOnVisibleRef = useRef(false);
 
   const mediaKind = useMemo(() => mediaKindOf(v.fileName), [v.fileName]);
   const isVideo = mediaKind === "video";
+
+  const rememberMediaSize = useCallback((path: string | null, size: Size) => {
+    if (!path) return;
+
+    const cache = mediaSizeCacheRef.current;
+    cache.delete(path);
+    cache.set(path, size);
+
+    while (cache.size > MEDIA_SIZE_CACHE_LIMIT) {
+      const oldestPath = cache.keys().next().value as string | undefined;
+      if (!oldestPath) break;
+      cache.delete(oldestPath);
+    }
+  }, []);
 
   const keepNativeFrameOff = useCallback((delays = [0, 80, 220]) => {
     for (const delay of delays) {
@@ -171,7 +192,6 @@ export default function App() {
   useEffect(() => { canvasRef.current = canvas; }, [canvas]);
   useEffect(() => { viewRef.current = view; }, [view]);
   useEffect(() => { hudActiveRef.current = hudActive; }, [hudActive]);
-  useEffect(() => { compactLockRef.current = compactLock; }, [compactLock]);
 
   const logicalWorkAreas = useCallback((): Rect[] => {
     const sf = sfRef.current || 1;
@@ -306,8 +326,8 @@ export default function App() {
       width: Math.max(1, Math.round(rect.w)),
       height: Math.max(1, Math.round(rect.h)),
       topmost,
-    }).catch(() => undefined).finally(() => keepNativeFrameOff([0, 80, 220]));
-  }, [keepNativeFrameOff]);
+    }).catch(() => undefined);
+  }, []);
 
   const prepareStableOverlay = useCallback(async () => {
     const win = winRef.current;
@@ -320,27 +340,46 @@ export default function App() {
       : null;
 
     const monitors = await availableMonitors();
-    const workAreas = monitors.map((m) => ({
+    const monitorWorkAreas = monitors.map((m) => ({
       x: m.workArea.position.x,
       y: m.workArea.position.y,
       w: m.workArea.size.width,
       h: m.workArea.size.height,
     }));
 
-    workAreasRef.current = workAreas;
-
-    const union = unionRects(workAreas) ?? {
+    const fullUnion = unionRects(monitorWorkAreas) ?? {
       x: 0,
       y: 0,
       w: Math.round(window.screen.availWidth * sfRef.current),
       h: Math.round(window.screen.availHeight * sfRef.current),
     };
 
+    // Do not make the transparent helper window exactly fullscreen. Wallpaper
+    // Engine and similar animated-background apps detect windows by their
+    // native bounds and pause even if most of the window is transparent. A
+    // small physical-pixel guard keeps the overlay interactive while ensuring
+    // it never matches the complete desktop/work-area rectangle.
+    const guard = Math.min(
+      FULLSCREEN_DETECTION_GUARD_PX,
+      Math.max(0, Math.floor((Math.min(fullUnion.w, fullUnion.h) - 1) / 2)),
+    );
+    const union = {
+      x: fullUnion.x + guard,
+      y: fullUnion.y + guard,
+      w: Math.max(1, fullUnion.w - guard * 2),
+      h: Math.max(1, fullUnion.h - guard * 2),
+    };
+    const workAreas = monitorWorkAreas
+      .map((area) => intersectRects(area, union))
+      .filter((area): area is Rect => area !== null);
+
+    workAreasRef.current = workAreas;
+
     virtualRectRef.current = union;
 
     const logical = {
-      w: Math.max(START_WINDOW_SIZE, Math.round(union.w / sfRef.current)),
-      h: Math.max(START_WINDOW_SIZE, Math.round(union.h / sfRef.current)),
+      w: Math.max(START_WINDOW_SIZE, Math.floor(union.w / sfRef.current)),
+      h: Math.max(START_WINDOW_SIZE, Math.floor(union.h / sfRef.current)),
     };
 
     const startupArea = workAreas.length
@@ -363,7 +402,7 @@ export default function App() {
 
     await invoke("disable_window_border").catch(() => undefined);
     await win.setPosition(new PhysicalPosition(Math.round(union.x), Math.round(union.y)));
-    await win.setSize(new LogicalSize(logical.w, logical.h));
+    await win.setSize(new PhysicalSize(Math.round(union.w), Math.round(union.h)));
     keepNativeFrameOff();
 
     canvasRef.current = logical;
@@ -411,6 +450,12 @@ export default function App() {
     }
 
     if (!hudActiveRef.current) {
+      const video = videoRef.current;
+      if (video && Number.isFinite(video.currentTime)) {
+        setVideoTime(video.currentTime);
+        lastVideoTimeRenderRef.current = performance.now();
+      }
+
       hudActiveRef.current = true;
       setHudActive(true);
     }
@@ -441,9 +486,7 @@ export default function App() {
     const g = geometryRef.current;
     const currentView = viewRef.current;
 
-    if (compactLockRef.current && g && v.currentSrc && layoutSource === v.currentSrc) {
-      rects.push(canvasRect);
-    } else if (g && v.currentSrc && layoutSource === v.currentSrc) {
+    if (g && v.currentSrc && layoutSource === v.currentSrc) {
       const mediaRect = mediaRectFor(g, currentView);
       const imageRect = mediaRect ? intersectRects(mediaRect, canvasRect) : null;
       if (imageRect) rects.push(imageRect);
@@ -483,7 +526,7 @@ export default function App() {
     });
   }, [applyHitRegionNow]);
 
-  const refreshWindowShape = useCallback((delays = [0, 32, 120, 300]) => {
+  const refreshWindowShape = useCallback((delays = [0, 120]) => {
     for (const delay of delays) {
       window.setTimeout(() => {
         void invoke("disable_window_border").catch(() => undefined);
@@ -516,7 +559,13 @@ export default function App() {
   }, [refreshWindowShape]);
 
   useEffect(() => {
-    void prepareStableOverlay();
+    void prepareStableOverlay().catch(() => {
+      // Keep the viewer usable if monitor enumeration is unavailable. The
+      // configured 360×360 fallback window is intentionally not fullscreen.
+      overlayReadyRef.current = true;
+      setOverlayReady(true);
+      void winRef.current.show().catch(() => undefined);
+    });
 
     return () => {
       if (zoomRafRef.current !== null) cancelAnimationFrame(zoomRafRef.current);
@@ -618,19 +667,28 @@ export default function App() {
         };
 
         const sf = sfRef.current || 1;
-        const nativeRect = {
-          x: virtualRectRef.current.x + mediaRect.x * sf,
-          y: virtualRectRef.current.y + mediaRect.y * sf,
-          w: mediaRect.w * sf,
-          h: mediaRect.h * sf,
+        const compactCanvas = {
+          w: Math.max(mediaRect.w, MIN_COMPACT_WINDOW_WIDTH),
+          h: Math.max(mediaRect.h, MIN_COMPACT_WINDOW_HEIGHT),
         };
-        const compactCanvas = { w: mediaRect.w, h: mediaRect.h };
+        const padding = {
+          x: (compactCanvas.w - mediaRect.w) / 2,
+          y: (compactCanvas.h - mediaRect.h) / 2,
+        };
+        const nativeRect = {
+          x: virtualRectRef.current.x + (mediaRect.x - padding.x) * sf,
+          y: virtualRectRef.current.y + (mediaRect.y - padding.y) * sf,
+          w: compactCanvas.w * sf,
+          h: compactCanvas.h * sf,
+        };
         const compactView = {
           scale: currentView.scale,
-          center: { x: mediaRect.w / 2, y: mediaRect.h / 2 },
+          center: {
+            x: padding.x + mediaRect.w / 2,
+            y: padding.y + mediaRect.h / 2,
+          },
         };
 
-        compactLockRef.current = true;
         setCompactLock(true);
         virtualRectRef.current = nativeRect;
         canvasRef.current = compactCanvas;
@@ -649,13 +707,11 @@ export default function App() {
       setLocked(true);
       setMenu(null);
       scheduleHitRegion();
-      keepNativeFrameOff([0, 80, 200, 420]);
       return;
     }
 
     const snapshot = overlaySnapshotRef.current;
     overlaySnapshotRef.current = null;
-    compactLockRef.current = false;
     setCompactLock(false);
     setLocked(false);
     setMenu(null);
@@ -673,8 +729,7 @@ export default function App() {
     }
 
     scheduleHitRegion();
-    keepNativeFrameOff([0, 80, 200, 420]);
-  }, [keepNativeFrameOff, locked, mediaRectFor, scheduleHitRegion, setNativeBounds]);
+  }, [locked, mediaRectFor, scheduleHitRegion, setNativeBounds]);
 
   const onWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -753,6 +808,23 @@ export default function App() {
     setMenu({ x: e.clientX, y: e.clientY });
   };
 
+  useLayoutEffect(() => {
+    const element = menuRef.current;
+    if (!menu || !element) return;
+
+    const bounds = element.getBoundingClientRect();
+    const maxX = Math.max(MENU_EDGE_PADDING, canvas.w - bounds.width - MENU_EDGE_PADDING);
+    const maxY = Math.max(MENU_EDGE_PADDING, canvas.h - bounds.height - MENU_EDGE_PADDING);
+    const next = {
+      x: clamp(menu.x, MENU_EDGE_PADDING, maxX),
+      y: clamp(menu.y, MENU_EDGE_PADDING, maxY),
+    };
+
+    if (Math.abs(next.x - menu.x) > 0.5 || Math.abs(next.y - menu.y) > 0.5) {
+      setMenu(next);
+    }
+  }, [canvas.h, canvas.w, menu]);
+
   const applyNewMediaSize = useCallback((size: Size, options: ApplyMediaSizeOptions = {}) => {
     const firstMedia = !didPlaceFirstMediaRef.current;
     const scale = 1;
@@ -783,6 +855,8 @@ export default function App() {
     setVideoError(false);
     setMediaReady(false);
     setLayoutSource(null);
+    lastVideoTimeRenderRef.current = 0;
+    resumeVideoOnVisibleRef.current = false;
 
     if (!v.currentSrc) {
       setNatural(null);
@@ -805,7 +879,7 @@ export default function App() {
   const onImgLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
     const img = e.currentTarget;
     const size = { w: img.naturalWidth, h: img.naturalHeight };
-    if (v.currentPath) mediaSizeCacheRef.current.set(v.currentPath, size);
+    rememberMediaSize(v.currentPath, size);
     applyNewMediaSize(size);
   };
 
@@ -817,7 +891,7 @@ export default function App() {
       w: video.videoWidth || DEFAULT_VIDEO_SIZE.w,
       h: video.videoHeight || DEFAULT_VIDEO_SIZE.h,
     };
-    if (v.currentPath) mediaSizeCacheRef.current.set(v.currentPath, size);
+    rememberMediaSize(v.currentPath, size);
     setVideoDuration(Number.isFinite(video.duration) ? video.duration : 0);
     setVideoTime(video.currentTime || 0);
     setVideoPaused(video.paused);
@@ -825,8 +899,37 @@ export default function App() {
   };
 
   const onVideoTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {
+    if (!hudActiveRef.current) return;
+
+    const now = performance.now();
+    if (now - lastVideoTimeRenderRef.current < VIDEO_TIME_UPDATE_INTERVAL_MS) return;
+
+    lastVideoTimeRenderRef.current = now;
     setVideoTime(e.currentTarget.currentTime || 0);
   };
+
+  useEffect(() => {
+    if (!isVideo) return;
+
+    const onVisibilityChange = () => {
+      const video = videoRef.current;
+      if (!video) return;
+
+      if (document.hidden) {
+        resumeVideoOnVisibleRef.current = !video.paused;
+        if (!video.paused) video.pause();
+        return;
+      }
+
+      if (resumeVideoOnVisibleRef.current) {
+        resumeVideoOnVisibleRef.current = false;
+        void video.play().catch(() => undefined);
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [isVideo, v.currentSrc]);
 
   const toggleVideoPlay = useCallback(() => {
     const video = videoRef.current;
@@ -1034,6 +1137,7 @@ export default function App() {
         <div className={`image-stage ${hasCurrentLayout ? "" : "media-loading"}`} style={hasCurrentLayout ? stageStyle : hiddenStageStyle}>
           {isVideo ? (
             <video
+              key={v.currentSrc}
               ref={videoRef}
               className="image media-video"
               src={v.currentSrc}
@@ -1042,7 +1146,7 @@ export default function App() {
               playsInline
               autoPlay
               loop
-              preload="auto"
+              preload="metadata"
               onLoadedMetadata={onVideoLoadedMetadata}
               onDurationChange={(e) => setVideoDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0)}
               onTimeUpdate={onVideoTimeUpdate}
@@ -1053,10 +1157,12 @@ export default function App() {
             />
           ) : (
             <img
+              key={v.currentSrc}
               className="image"
               src={v.currentSrc}
               alt={v.fileName}
               draggable={false}
+              decoding="async"
               style={hasCurrentLayout ? imageStyle : hiddenMediaStyle}
               onLoad={onImgLoad}
             />
@@ -1074,7 +1180,7 @@ export default function App() {
           onPointerDown={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
         >
-          Открыть изображение
+          Открыть изображение или видео
         </button>
       )}
 

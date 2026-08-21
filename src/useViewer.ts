@@ -1,35 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { basename, IMAGE_EXTENSIONS, MEDIA_EXTENSIONS, VIDEO_EXTENSIONS } from "./media";
 
 type FolderListing = {
   files: string[];
   index: number;
 };
 
-const IMAGE_EXTENSIONS = [
-  "jpg", "jpeg", "png", "gif", "bmp", "webp", "avif", "tif", "tiff", "svg",
-];
-
-const VIDEO_EXTENSIONS = [
-  "mp4", "m4v", "webm", "mov", "mkv", "avi", "mpg", "mpeg", "ogv", "3gp", "ts", "m2ts",
-];
-
-function basename(path: string) {
-  return path.split(/[\\/]/).pop() || path;
-}
-
-function extensionOf(path: string) {
-  return basename(path).split(".").pop()?.toLowerCase() || "";
-}
-
-function isImage(path: string) {
-  return IMAGE_EXTENSIONS.includes(extensionOf(path));
-}
-
-function isVideo(path: string) {
-  return VIDEO_EXTENSIONS.includes(extensionOf(path));
-}
+type MoveTarget = "next" | "prev" | "first" | "last";
 
 function samePath(a: string, b: string) {
   return a.replace(/\//g, "\\").toLowerCase() === b.replace(/\//g, "\\").toLowerCase();
@@ -47,7 +26,6 @@ export function useViewer() {
   const filesRef = useRef(files);
   const indexRef = useRef(index);
   const refreshingRef = useRef(false);
-  const preloadRef = useRef<Array<HTMLImageElement | HTMLVideoElement>>([]);
 
   useEffect(() => {
     filesRef.current = files;
@@ -63,17 +41,32 @@ export function useViewer() {
     return invoke<FolderListing>("list_folder_media", { path });
   }, []);
 
+  const applyListing = useCallback((listing: FolderListing, preferredPath?: string) => {
+    const nextFiles = listing.files;
+    const preferredIndex = preferredPath
+      ? nextFiles.findIndex((file) => samePath(file, preferredPath))
+      : -1;
+    const nextIndex = clampIndex(
+      preferredIndex >= 0 ? preferredIndex : listing.index,
+      nextFiles.length,
+    );
+
+    filesRef.current = nextFiles;
+    indexRef.current = nextIndex;
+    setFiles(nextFiles);
+    setIndex(nextIndex);
+  }, []);
+
   const openPath = useCallback(async (path: string) => {
     const listing = await readFolder(path);
-    setFiles(listing.files);
-    setIndex(clampIndex(listing.index, listing.files.length));
-  }, [readFolder]);
+    applyListing(listing, path);
+  }, [applyListing, readFolder]);
 
   const openDialog = useCallback(async () => {
     const selected = await open({
       multiple: false,
       filters: [
-        { name: "Media", extensions: [...IMAGE_EXTENSIONS, ...VIDEO_EXTENSIONS] },
+        { name: "Media", extensions: MEDIA_EXTENSIONS },
         { name: "Images", extensions: IMAGE_EXTENSIONS },
         { name: "Videos", extensions: VIDEO_EXTENSIONS },
       ],
@@ -84,73 +77,58 @@ export function useViewer() {
     }
   }, [openPath]);
 
-  const refreshAndMove = useCallback(async (move: "current" | "next" | "prev" | "first" | "last") => {
+  const refresh = useCallback(async () => {
     if (refreshingRef.current) return;
 
-    const oldFiles = filesRef.current;
-    const oldIndex = indexRef.current;
-    const oldPath = oldFiles[oldIndex];
-
-    if (!oldPath) {
-      return;
-    }
+    const oldPath = filesRef.current[indexRef.current];
+    if (!oldPath) return;
 
     refreshingRef.current = true;
 
     try {
       const listing = await readFolder(oldPath);
       const nextFiles = listing.files;
-
-      if (nextFiles.length === 0) {
-        setFiles([]);
-        setIndex(0);
-        return;
-      }
-
       const foundIndex = nextFiles.findIndex((file) => samePath(file, oldPath));
-      const baseIndex = foundIndex >= 0
-        ? foundIndex
-        : clampIndex(oldIndex, nextFiles.length);
+      const nextIndex = clampIndex(
+        foundIndex >= 0 ? foundIndex : indexRef.current,
+        nextFiles.length,
+      );
 
-      let nextIndex = baseIndex;
-
-      switch (move) {
-        case "next":
-          nextIndex = (baseIndex + 1) % nextFiles.length;
-          break;
-        case "prev":
-          nextIndex = (baseIndex - 1 + nextFiles.length) % nextFiles.length;
-          break;
-        case "first":
-          nextIndex = 0;
-          break;
-        case "last":
-          nextIndex = nextFiles.length - 1;
-          break;
-        case "current":
-          nextIndex = baseIndex;
-          break;
-      }
-
+      filesRef.current = nextFiles;
+      indexRef.current = nextIndex;
       setFiles(nextFiles);
       setIndex(nextIndex);
     } catch {
-      setIndex((currentIndex) => {
-        const length = filesRef.current.length;
-        if (length === 0) return 0;
-
-        switch (move) {
-          case "next": return (currentIndex + 1) % length;
-          case "prev": return (currentIndex - 1 + length) % length;
-          case "first": return 0;
-          case "last": return length - 1;
-          case "current": return currentIndex;
-        }
-      });
+      // Keep the current list when a removable or network folder is temporarily unavailable.
     } finally {
       refreshingRef.current = false;
     }
   }, [readFolder]);
+
+  const move = useCallback((target: MoveTarget) => {
+    const length = filesRef.current.length;
+    if (length === 0) return;
+
+    let nextIndex = indexRef.current;
+
+    switch (target) {
+      case "next":
+        nextIndex = (nextIndex + 1) % length;
+        break;
+      case "prev":
+        nextIndex = (nextIndex - 1 + length) % length;
+        break;
+      case "first":
+        nextIndex = 0;
+        break;
+      case "last":
+        nextIndex = length - 1;
+        break;
+    }
+
+    indexRef.current = nextIndex;
+    setIndex(nextIndex);
+  }, []);
 
   useEffect(() => {
     void invoke<string | null>("startup_file")
@@ -161,73 +139,54 @@ export function useViewer() {
       .catch(() => undefined);
   }, [openPath]);
 
+  useEffect(() => {
+    const refreshWhenVisible = () => {
+      if (!document.hidden) void refresh();
+    };
+
+    window.addEventListener("focus", refreshWhenVisible);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+
+    return () => {
+      window.removeEventListener("focus", refreshWhenVisible);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+    };
+  }, [refresh]);
+
   const currentSrc = useMemo(
     () => (currentPath ? convertFileSrc(currentPath) : null),
     [currentPath],
   );
 
-  const first = useCallback(() => {
-    void refreshAndMove("first");
-  }, [refreshAndMove]);
+  const first = useCallback(() => move("first"), [move]);
+  const last = useCallback(() => move("last"), [move]);
+  const prev = useCallback(() => move("prev"), [move]);
+  const next = useCallback(() => move("next"), [move]);
+  const fileName = currentPath ? basename(currentPath) : "";
 
-  const last = useCallback(() => {
-    void refreshAndMove("last");
-  }, [refreshAndMove]);
-
-  const prev = useCallback(() => {
-    void refreshAndMove("prev");
-  }, [refreshAndMove]);
-
-  const next = useCallback(() => {
-    void refreshAndMove("next");
-  }, [refreshAndMove]);
-
-  const refresh = useCallback(() => {
-    void refreshAndMove("current");
-  }, [refreshAndMove]);
-
-  useEffect(() => {
-    if (!files.length) return;
-
-    const preloaded: Array<HTMLImageElement | HTMLVideoElement> = [];
-
-    [index + 1, index - 1].forEach((itemIndex) => {
-      const path = files[(itemIndex + files.length) % files.length];
-      if (!path) return;
-
-      const src = convertFileSrc(path);
-
-      if (isImage(path)) {
-        const img = new Image();
-        img.src = src;
-        preloaded.push(img);
-        return;
-      }
-
-      if (isVideo(path)) {
-        const video = document.createElement("video");
-        video.preload = "metadata";
-        video.muted = true;
-        video.src = src;
-        video.load();
-        preloaded.push(video);
-      }
-    });
-
-    preloadRef.current = preloaded;
-  }, [files, index]);
-
-  return {
+  return useMemo(() => ({
     files,
     index,
     currentPath,
     currentSrc,
-    fileName: currentPath ? basename(currentPath) : "",
+    fileName,
     openDialog,
     refresh,
     first,
     last,
     prev,
     next,
-  };
+  }), [
+    currentPath,
+    currentSrc,
+    fileName,
+    files,
+    first,
+    index,
+    last,
+    next,
+    openDialog,
+    prev,
+    refresh,
+  ]);
 }

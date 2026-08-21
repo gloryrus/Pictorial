@@ -1,10 +1,13 @@
-use std::{cmp::Ordering, path::{Path, PathBuf}};
+use std::{
+    cmp::Ordering,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
 const MEDIA_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "gif", "bmp", "webp", "avif", "tif", "tiff", "svg",
-    "mp4", "m4v", "webm", "mov", "mkv", "avi", "mpg", "mpeg", "ogv", "3gp", "ts", "m2ts",
+    "mp4", "m4v", "webm", "mov", "mkv", "avi", "wmv", "mpg", "mpeg", "ogv", "3gp", "ts", "m2ts",
 ];
 
 #[derive(Serialize)]
@@ -24,42 +27,49 @@ struct HitRegionRect {
 fn is_supported_media(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .map(|ext| MEDIA_EXTENSIONS.contains(&ext.to_lowercase().as_str()))
+        .map(|ext| MEDIA_EXTENSIONS.iter().any(|candidate| ext.eq_ignore_ascii_case(candidate)))
         .unwrap_or(false)
 }
 
 fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let (a, b) = (a.to_lowercase(), b.to_lowercase());
-    let mut ai = a.chars().peekable();
-    let mut bi = b.chars().peekable();
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    let (mut ai, mut bi) = (0, 0);
 
-    loop {
-        match (ai.peek().copied(), bi.peek().copied()) {
-            (None, None) => return Ordering::Equal,
-            (None, _) => return Ordering::Less,
-            (_, None) => return Ordering::Greater,
-            (Some(ca), Some(cb)) if ca.is_ascii_digit() && cb.is_ascii_digit() => {
-                let mut na = String::new();
-                let mut nb = String::new();
+    while ai < a.len() && bi < b.len() {
+        if a[ai].is_ascii_digit() && b[bi].is_ascii_digit() {
+            let (a_start, b_start) = (ai, bi);
+            while ai < a.len() && a[ai].is_ascii_digit() { ai += 1; }
+            while bi < b.len() && b[bi].is_ascii_digit() { bi += 1; }
 
-                while let Some(c) = ai.peek().copied() {
-                    if c.is_ascii_digit() { na.push(c); ai.next(); } else { break; }
-                }
-                while let Some(c) = bi.peek().copied() {
-                    if c.is_ascii_digit() { nb.push(c); bi.next(); } else { break; }
-                }
+            let mut a_significant = a_start;
+            let mut b_significant = b_start;
+            while a_significant < ai && a[a_significant] == b'0' { a_significant += 1; }
+            while b_significant < bi && b[b_significant] == b'0' { b_significant += 1; }
 
-                match na.parse::<u128>().unwrap_or(0).cmp(&nb.parse::<u128>().unwrap_or(0)) {
-                    Ordering::Equal => continue,
-                    ordering => return ordering,
-                }
-            }
-            (Some(ca), Some(cb)) => match ca.cmp(&cb) {
-                Ordering::Equal => { ai.next(); bi.next(); }
+            let a_digits = ai - a_significant;
+            let b_digits = bi - b_significant;
+            match a_digits.cmp(&b_digits) {
+                Ordering::Equal => {}
                 ordering => return ordering,
-            },
+            }
+
+            match a[a_significant..ai].cmp(&b[b_significant..bi]) {
+                Ordering::Equal => continue,
+                ordering => return ordering,
+            }
+        }
+
+        match a[ai].to_ascii_lowercase().cmp(&b[bi].to_ascii_lowercase()) {
+            Ordering::Equal => {
+                ai += 1;
+                bi += 1;
+            }
+            ordering => return ordering,
         }
     }
+
+    a.len().cmp(&b.len())
 }
 
 #[tauri::command]
@@ -67,21 +77,25 @@ fn list_folder_media(path: String) -> Result<FolderListing, String> {
     let target = PathBuf::from(&path);
     let directory = target.parent().ok_or("Нет родительской папки")?;
 
-    let mut files: Vec<PathBuf> = std::fs::read_dir(directory)
+    let mut files: Vec<(PathBuf, String)> = std::fs::read_dir(directory)
         .map_err(|error| error.to_string())?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
         .filter(|path| path.is_file() && is_supported_media(path))
+        .map(|path| {
+            let sort_key = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_lowercase();
+            (path, sort_key)
+        })
         .collect();
 
-    files.sort_by(|a, b| {
-        let a = a.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        let b = b.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        natural_cmp(a, b)
-    });
+    files.sort_by(|(_, a), (_, b)| natural_cmp(a, b));
 
     let files: Vec<String> = files
         .into_iter()
-        .map(|path| path.to_string_lossy().to_string())
+        .map(|(path, _)| path.to_string_lossy().to_string())
         .collect();
 
     let index = files.iter().position(|file| Path::new(file) == target).unwrap_or(0);
@@ -182,24 +196,28 @@ mod windows {
         }
     }
 
-    fn clean_styles(hwnd: HWND) {
+    fn clean_styles(hwnd: HWND) -> bool {
         unsafe {
             let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-            SetWindowLongPtrW(
-                hwnd,
-                GWL_STYLE,
-                ((style & !(WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME | WS_MAXIMIZEBOX))
+            let clean_style =
+                (style & !(WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME | WS_MAXIMIZEBOX))
                     | WS_SYSMENU
-                    | WS_MINIMIZEBOX) as isize,
-            );
+                    | WS_MINIMIZEBOX;
+            let style_changed = style != clean_style;
+            if style_changed {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, clean_style as isize);
+            }
 
             let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            SetWindowLongPtrW(
-                hwnd,
-                GWL_EXSTYLE,
-                ((ex_style & !(WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_WINDOWEDGE))
-                    | WS_EX_APPWINDOW) as isize,
-            );
+            let clean_ex_style =
+                (ex_style & !(WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_WINDOWEDGE))
+                    | WS_EX_APPWINDOW;
+            let ex_style_changed = ex_style != clean_ex_style;
+            if ex_style_changed {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, clean_ex_style as isize);
+            }
+
+            style_changed || ex_style_changed
         }
     }
 
@@ -221,28 +239,31 @@ mod windows {
 
     pub fn disable_window_border(window: &tauri::WebviewWindow) -> Result<(), String> {
         let hwnd = hwnd(window)?;
-        clean_styles(hwnd);
-        unsafe {
-            SetWindowPos(
-                hwnd,
-                std::ptr::null_mut(),
-                0, 0, 0, 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
+        if clean_styles(hwnd) {
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
         }
         hide_dwm_border(hwnd)
     }
 
     pub fn set_window_topmost_clean(window: &tauri::WebviewWindow, topmost: bool) -> Result<(), String> {
         let hwnd = hwnd(window)?;
-        clean_styles(hwnd);
+        let style_changed = clean_styles(hwnd);
         let insert_after = if topmost { -1isize as HWND } else { -2isize as HWND };
+        let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
+        if style_changed { flags |= SWP_FRAMECHANGED; }
         unsafe {
             SetWindowPos(
                 hwnd,
                 insert_after,
                 0, 0, 0, 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                flags,
             );
         }
         hide_dwm_border(hwnd)
@@ -257,8 +278,10 @@ mod windows {
         topmost: bool,
     ) -> Result<(), String> {
         let hwnd = hwnd(window)?;
-        clean_styles(hwnd);
+        let style_changed = clean_styles(hwnd);
         let insert_after = if topmost { -1isize as HWND } else { -2isize as HWND };
+        let mut flags = SWP_NOOWNERZORDER | SWP_NOACTIVATE;
+        if style_changed { flags |= SWP_FRAMECHANGED; }
         unsafe {
             SetWindowPos(
                 hwnd,
@@ -267,7 +290,7 @@ mod windows {
                 y,
                 width as i32,
                 height as i32,
-                SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                flags,
             );
         }
         hide_dwm_border(hwnd)

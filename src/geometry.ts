@@ -13,6 +13,10 @@ export const WHEEL_ZOOM_SPEED = 0.0012;
 export const ZOOM_SMOOTHING = 0.32;
 export const ZOOM_EPS = 0.0015;
 export const MONITOR_MARGIN = 8;
+// Keep the native overlay a few physical pixels inside the virtual desktop.
+// Animated wallpaper apps commonly pause whenever another window covers a
+// monitor edge-to-edge, even when that window is transparent.
+export const FULLSCREEN_DETECTION_GUARD_PX = 8;
 export const MIN_VISIBLE_EDGE = 48;
 export const HUD_HIDE_DELAY_MS = 450;
 

@@ -5,7 +5,7 @@ export const IMAGE_EXTENSIONS = [
 ];
 
 export const VIDEO_EXTENSIONS = [
-  "mp4", "m4v", "webm", "mov", "mkv", "avi", "mpg", "mpeg", "ogv", "3gp", "ts", "m2ts",
+  "mp4", "m4v", "webm", "mov", "mkv", "avi", "wmv", "mpg", "mpeg", "ogv", "3gp", "ts", "m2ts",
 ];
 
 export const MEDIA_EXTENSIONS = [...IMAGE_EXTENSIONS, ...VIDEO_EXTENSIONS];
