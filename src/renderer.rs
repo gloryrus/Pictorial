@@ -1260,10 +1260,12 @@ pub(crate) unsafe fn paint_context_menu_contents(
         .CreateSolidColorBrush(&color_rgba(255, 255, 255, 1.0), None)
         .map_err(|e| e.to_string())?;
 
-    let buttons = [
-        (menu.lock_btn, menu.lock_label, hover == HoverTarget::CtxLock),
-        (menu.close_btn, menu.close_label, hover == HoverTarget::CtxClose),
-    ];
+    let mut buttons: Vec<(Rect, &str, bool)> = Vec::with_capacity(3);
+    if let (Some(btn), Some(lbl)) = (menu.play_pause_btn, menu.play_pause_label) {
+        buttons.push((btn, lbl, hover == HoverTarget::CtxPlayPause));
+    }
+    buttons.push((menu.lock_btn, menu.lock_label, hover == HoverTarget::CtxLock));
+    buttons.push((menu.close_btn, menu.close_label, hover == HoverTarget::CtxClose));
 
     for (btn_rect, label, is_hover) in buttons {
         let lr = local_rect(btn_rect, menu.bounds);
@@ -1905,7 +1907,8 @@ mod screenshot_gen {
 
                     let g = Geometry { image: Size::new(img_w, img_h), box_size: Size::new(img_w, img_h) };
                     let view = View { scale: 1.0, center };
-                    let hud = compute_hud_layout(g, view, Size::new(w, h), 1, 14, "mountain_sunset.jpg", false, 0.0, 0.0, 1.0, 1.0, strings);
+                    let screen = Rect::new(0.0, 0.0, w, h);
+                    let hud = compute_hud_layout(g, view, screen, 1, 14, "mountain_sunset.jpg", false, 0.0, 0.0, 1.0, 1.0, strings);
                     dc.SetTransform(&Matrix3x2::translation(hud.bounds.x, hud.bounds.y));
                     let _ = paint_hud_contents(&shared, dc, &hud, true, HoverTarget::HudNext);
                     dc.SetTransform(&Matrix3x2::identity());
@@ -1922,12 +1925,13 @@ mod screenshot_gen {
 
                     let g = Geometry { image: Size::new(vid_w, vid_h), box_size: Size::new(vid_w, vid_h) };
                     let view = View { scale: 1.0, center };
-                    let hud = compute_hud_layout(g, view, Size::new(w, h), 0, 5, "promo_reel.mp4", true, 42.0, 135.0, 1.5, 0.8, strings);
+                    let screen = Rect::new(0.0, 0.0, w, h);
+                    let hud = compute_hud_layout(g, view, screen, 0, 5, "promo_reel.mp4", true, 42.0, 135.0, 1.5, 0.8, strings);
                     dc.SetTransform(&Matrix3x2::translation(hud.bounds.x, hud.bounds.y));
                     let _ = paint_hud_contents(&shared, dc, &hud, false, HoverTarget::HudSpeed);
 
                     if let Some(ref v) = hud.video {
-                        let speed_menu = compute_speed_menu_layout(v.speed_btn, Size::new(w, h));
+                        let speed_menu = compute_speed_menu_layout(v.speed_btn, screen);
                         dc.SetTransform(&Matrix3x2::translation(speed_menu.bounds.x, speed_menu.bounds.y));
                         let _ = paint_speed_menu_contents(&shared, dc, &speed_menu, 1.5, HoverTarget::SpeedOption(2));
                     }
@@ -1946,7 +1950,9 @@ mod screenshot_gen {
 
                     let menu = compute_context_menu_layout(
                         Point::new(pin_r.x + 128.0, pin_r.y + 116.0),
-                        Size::new(w, h),
+                        Rect::new(0.0, 0.0, w, h),
+                        true,
+                        false,
                         true,
                         strings,
                     );

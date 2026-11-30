@@ -85,15 +85,10 @@ pub const START_WINDOW_SIZE: f32 = 360.0;
 pub const WHEEL_ZOOM_SPEED: f32 = 0.0012;
 pub const ZOOM_SMOOTHING: f32 = 0.32;
 pub const ZOOM_EPS: f32 = 0.0015;
-pub const MONITOR_MARGIN: f32 = 8.0;
-// Keep the native overlay a few physical pixels inside the monitor work area.
-// Animated wallpaper apps (e.g. Wallpaper Engine) pause whenever another window
-// covers a monitor edge-to-edge, even when that window is transparent.
-pub const FULLSCREEN_DETECTION_GUARD_PX: f32 = 8.0;
 pub const MIN_VISIBLE_EDGE: f32 = 48.0;
 pub const HUD_HIDE_DELAY_MS: u32 = 450;
 pub const MIN_COMPACT_WINDOW_WIDTH: f32 = 220.0;
-pub const MIN_COMPACT_WINDOW_HEIGHT: f32 = 120.0;
+pub const MIN_COMPACT_WINDOW_HEIGHT: f32 = 140.0;
 pub const MENU_EDGE_PADDING: f32 = 8.0;
 
 #[inline]
@@ -126,6 +121,26 @@ pub fn distance_to_rect_sq(point: Point, rect: Rect) -> f32 {
     dx * dx + dy * dy
 }
 
+pub fn union_rects(rects: &[Rect]) -> Option<Rect> {
+    if rects.is_empty() {
+        return None;
+    }
+
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+
+    for r in rects {
+        min_x = min_x.min(r.x);
+        min_y = min_y.min(r.y);
+        max_x = max_x.max(r.x + r.w);
+        max_y = max_y.max(r.y + r.h);
+    }
+
+    Some(Rect::new(min_x, min_y, max_x - min_x, max_y - min_y))
+}
+
 pub fn intersect_rects(a: Rect, b: Rect) -> Option<Rect> {
     let x = a.x.max(b.x);
     let y = a.y.max(b.y);
@@ -138,27 +153,16 @@ pub fn intersect_rects(a: Rect, b: Rect) -> Option<Rect> {
     Some(Rect::new(x, y, right - x, bottom - y))
 }
 
-pub fn apply_fullscreen_guard(monitor_work_area: Rect) -> Rect {
-    let guard = FULLSCREEN_DETECTION_GUARD_PX
-        .min(((monitor_work_area.w.min(monitor_work_area.h) - 1.0) * 0.5).floor().max(0.0));
-    Rect::new(
-        monitor_work_area.x + guard,
-        monitor_work_area.y + guard,
-        (monitor_work_area.w - guard * 2.0).max(1.0),
-        (monitor_work_area.h - guard * 2.0).max(1.0),
-    )
-}
-
 pub fn logical_work_areas(work_areas: &[Rect], virtual_rect: Rect, scale_factor: f32) -> Vec<Rect> {
     let sf = if scale_factor > 0.0 { scale_factor } else { 1.0 };
     work_areas
         .iter()
         .map(|area| {
             Rect::new(
-                (area.x - virtual_rect.x) / sf + MONITOR_MARGIN,
-                (area.y - virtual_rect.y) / sf + MONITOR_MARGIN,
-                (area.w / sf - MONITOR_MARGIN * 2.0).max(80.0),
-                (area.h / sf - MONITOR_MARGIN * 2.0).max(80.0),
+                (area.x - virtual_rect.x) / sf,
+                (area.y - virtual_rect.y) / sf,
+                (area.w / sf).max(80.0),
+                (area.h / sf).max(80.0),
             )
         })
         .collect()
@@ -180,8 +184,9 @@ pub fn active_work_area(areas: &[Rect], logical_point: Point) -> Option<Rect> {
     Some(best)
 }
 
-/// Computes fitted media geometry strictly bounded within the active monitor's
-/// work area so images and videos never open wider or taller than the monitor.
+/// Computes fitted media geometry strictly bounded within the active single
+/// monitor's work area so images and videos never open wider or taller than
+/// the monitor resolution.
 pub fn make_geometry_for(
     natural: Size,
     rotation: u16,
@@ -197,10 +202,10 @@ pub fn make_geometry_for(
         Size::new(w, h)
     };
 
-    let max_w = (fallback_canvas.w - MONITOR_MARGIN * 2.0).max(1.0);
-    let max_h = (fallback_canvas.h - MONITOR_MARGIN * 2.0).max(1.0);
-    let fit_w = area.map_or(max_w * 0.88, |a| a.w * 0.88).min(max_w).max(1.0);
-    let fit_h = area.map_or(max_h * 0.88, |a| a.h * 0.88).min(max_h).max(1.0);
+    let bound_w = area.map_or(fallback_canvas.w, |a| a.w).max(1.0);
+    let bound_h = area.map_or(fallback_canvas.h, |a| a.h).max(1.0);
+    let fit_w = (bound_w * 0.88).min(bound_w).max(1.0);
+    let fit_h = (bound_h * 0.82).min(bound_h).max(1.0);
     let base = (fit_w / rotated.w).min(fit_h / rotated.h).min(1.0);
 
     let image = Size::new((w * base).max(1.0), (h * base).max(1.0));
@@ -266,26 +271,30 @@ pub fn media_rect_for(g: Geometry, view: View) -> Rect {
     Rect::new(view.center.x - w * 0.5, view.center.y - h * 0.5, w, h)
 }
 
-/// Computes compact pinned-window bounds, strictly clamped within the active monitor
-/// bounds so even a zoomed-in pinned window never exceeds the monitor resolution.
+/// Computes compact pinned-window bounds: capped to the active monitor's
+/// dimensions while freely positioned across the entire multi-monitor desktop
+/// with zero screen-edge gap.
 pub fn compute_compact_lock_layout(
     media_rect: Rect,
     virtual_rect: Rect,
+    active_monitor_logical: Size,
     current_view: View,
     scale_factor: f32,
 ) -> CompactLockLayout {
     let sf = if scale_factor > 0.0 { scale_factor } else { 1.0 };
-    let max_w = (virtual_rect.w / sf).max(1.0);
-    let max_h = (virtual_rect.h / sf).max(1.0);
+    let total_w = (virtual_rect.w / sf).max(1.0);
+    let total_h = (virtual_rect.h / sf).max(1.0);
+    let cap_w = active_monitor_logical.w.min(total_w).max(1.0);
+    let cap_h = active_monitor_logical.h.min(total_h).max(1.0);
 
-    let desired_w = media_rect.w.max(MIN_COMPACT_WINDOW_WIDTH).min(max_w);
-    let desired_h = media_rect.h.max(MIN_COMPACT_WINDOW_HEIGHT).min(max_h);
+    let desired_w = media_rect.w.max(MIN_COMPACT_WINDOW_WIDTH).min(cap_w);
+    let desired_h = media_rect.h.max(MIN_COMPACT_WINDOW_HEIGHT).min(cap_h);
 
     let desired_x = media_rect.x - (desired_w - media_rect.w) * 0.5;
     let desired_y = media_rect.y - (desired_h - media_rect.h) * 0.5;
 
-    let clamped_x = clamp(desired_x, 0.0, (max_w - desired_w).max(0.0));
-    let clamped_y = clamp(desired_y, 0.0, (max_h - desired_h).max(0.0));
+    let clamped_x = clamp(desired_x, 0.0, (total_w - desired_w).max(0.0));
+    let clamped_y = clamp(desired_y, 0.0, (total_h - desired_h).max(0.0));
 
     let native_rect = Rect::new(
         virtual_rect.x + clamped_x * sf,
@@ -313,57 +322,73 @@ mod tests {
     use super::*;
 
     #[test]
-    fn guard_keeps_overlay_inside_monitor_resolution() {
-        let full = Rect::new(0.0, 0.0, 1920.0, 1040.0);
-        let guarded = apply_fullscreen_guard(full);
-        assert_eq!(guarded, Rect::new(8.0, 8.0, 1904.0, 1024.0));
-        assert!(guarded.w <= full.w && guarded.h <= full.h);
+    fn logical_work_areas_have_no_screen_edge_gap() {
+        let m1 = Rect::new(0.0, 0.0, 1920.0, 1040.0);
+        let m2 = Rect::new(1920.0, 0.0, 1920.0, 1080.0);
+        let virtual_rect = union_rects(&[m1, m2]).unwrap();
+        let areas = logical_work_areas(&[m1, m2], virtual_rect, 1.0);
+        assert_eq!(areas[0], Rect::new(0.0, 0.0, 1920.0, 1040.0));
+        assert_eq!(areas[1], Rect::new(1920.0, 0.0, 1920.0, 1080.0));
     }
 
     #[test]
-    fn geometry_never_opens_wider_or_taller_than_monitor() {
-        let canvas = Size::new(1904.0, 1024.0);
-        let area = Some(Rect::new(8.0, 8.0, 1888.0, 1008.0));
+    fn geometry_never_opens_wider_or_taller_than_active_monitor() {
+        let virtual_canvas = Size::new(3840.0, 1080.0);
+        let single_monitor = Some(Rect::new(0.0, 0.0, 1920.0, 1040.0));
 
-        // Huge 8K panorama
-        let wide = make_geometry_for(Size::new(7680.0, 2160.0), 0, area, canvas);
-        assert!(wide.box_size.w <= canvas.w);
-        assert!(wide.box_size.h <= canvas.h);
+        // Huge 8K panorama must fit inside single monitor, NOT dual-monitor width
+        let wide = make_geometry_for(Size::new(7680.0, 2160.0), 0, single_monitor, virtual_canvas);
+        assert!(wide.box_size.w <= 1920.0);
+        assert!(wide.box_size.h <= 1040.0);
 
         // Tall vertical image rotated 90 degrees
-        let tall = make_geometry_for(Size::new(1000.0, 6000.0), 90, area, canvas);
-        assert!(tall.box_size.w <= canvas.w);
-        assert!(tall.box_size.h <= canvas.h);
+        let tall = make_geometry_for(Size::new(1000.0, 6000.0), 90, single_monitor, virtual_canvas);
+        assert!(tall.box_size.w <= 1920.0);
+        assert!(tall.box_size.h <= 1040.0);
 
         // Small image should not upscale
-        let small = make_geometry_for(Size::new(200.0, 100.0), 90, area, canvas);
+        let small = make_geometry_for(Size::new(200.0, 100.0), 90, single_monitor, virtual_canvas);
         assert!((small.image.w - 200.0).abs() < 0.01);
         assert!((small.box_size.w - 100.0).abs() < 0.01);
         assert!((small.box_size.h - 200.0).abs() < 0.01);
     }
 
     #[test]
-    fn compact_lock_enforces_minimum_and_clamps_to_monitor() {
-        let virtual_rect = Rect::new(8.0, 8.0, 1904.0, 1024.0);
+    fn compact_lock_spans_monitors_without_edge_gap_and_caps_size() {
+        let virtual_rect = Rect::new(0.0, 0.0, 3840.0, 1080.0);
+        let mon_size = Size::new(1920.0, 1040.0);
 
-        // Small image gets minimum compact window for menu
-        let small_media = Rect::new(500.0, 300.0, 64.0, 64.0);
-        let view_small = View {
+        // Media flush at left edge (x = 0) stays flush at x = 0
+        let edge_media = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let view_edge = View {
             scale: 1.0,
-            center: Point::new(532.0, 332.0),
+            center: Point::new(200.0, 150.0),
         };
-        let layout = compute_compact_lock_layout(small_media, virtual_rect, view_small, 1.0);
-        assert_eq!(layout.compact_canvas.w, MIN_COMPACT_WINDOW_WIDTH);
-        assert_eq!(layout.compact_canvas.h, MIN_COMPACT_WINDOW_HEIGHT);
+        let edge_layout =
+            compute_compact_lock_layout(edge_media, virtual_rect, mon_size, view_edge, 1.0);
+        assert_eq!(edge_layout.native_rect.x, 0.0);
+        assert_eq!(edge_layout.native_rect.y, 0.0);
 
-        // Huge zoomed-in media is strictly clamped to monitor bounds
-        let huge_media = Rect::new(-500.0, -400.0, 4000.0, 3000.0);
+        // Media straddling seam between monitor 1 and monitor 2 stays straddling
+        let seam_media = Rect::new(1720.0, 200.0, 400.0, 300.0);
+        let view_seam = View {
+            scale: 1.0,
+            center: Point::new(1920.0, 350.0),
+        };
+        let seam_layout =
+            compute_compact_lock_layout(seam_media, virtual_rect, mon_size, view_seam, 1.0);
+        assert_eq!(seam_layout.native_rect.x, 1720.0);
+        assert_eq!(seam_layout.native_rect.w, 400.0);
+
+        // Huge zoomed-in media is still capped to active monitor resolution
+        let huge_media = Rect::new(100.0, 100.0, 4000.0, 3000.0);
         let view_huge = View {
             scale: 3.0,
-            center: Point::new(1500.0, 1100.0),
+            center: Point::new(2100.0, 1600.0),
         };
-        let clamped = compute_compact_lock_layout(huge_media, virtual_rect, view_huge, 1.0);
-        assert!(clamped.native_rect.w <= virtual_rect.w);
-        assert!(clamped.native_rect.h <= virtual_rect.h);
+        let clamped =
+            compute_compact_lock_layout(huge_media, virtual_rect, mon_size, view_huge, 1.0);
+        assert!(clamped.native_rect.w <= mon_size.w);
+        assert!(clamped.native_rect.h <= mon_size.h);
     }
 }

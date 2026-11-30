@@ -58,9 +58,8 @@ Right-click any image or video and select **Pin on top**. The window shrinks tig
 - **Compact Always-On-Top mode** — locks position, zoom, and shortcuts so you never move a pinned reference by accident.
 - **Smart Multi-Monitor Support**:
   - **Remembers your preferred monitor** across restarts and opens there automatically;
-  - **Strictly bounded to monitor resolution** so both the window and opened media always fit on screen;
-  - **Drag smoothly across monitors** with crisp Per-Monitor DPI v2 scaling;
-  - **8 px screen-edge guard** keeps animated wallpapers (such as Wallpaper Engine) running smoothly.
+  - **Opened media is strictly bounded to the active monitor's resolution**;
+  - **Move and place media seamlessly across monitors and flush to screen edges** with Per-Monitor DPI v2 scaling.
 - **Single-Process Multi-Window Host** — multiple opened files run as lightweight windows inside one `Pictorial` process, sharing one D3D11 / Direct2D / DirectComposition / WIC pipeline.
 - **Resource-Efficient Architecture**:
   - `0% CPU` while idle on a static image or paused video (timers stop automatically);
@@ -92,7 +91,7 @@ Right-click any image or video and select **Pin on top**. The window shrinks tig
 | Smooth zoom toward cursor | `Ctrl` + mouse wheel, `+` or `−` |
 | Reset zoom & rotation | `0` |
 | Rotate 90° | `R` |
-| Play / pause video | `Space` or HUD button |
+| Play / pause video (also works while pinned) | `Space`, HUD button, or right-click menu |
 | Pin / Unpin / Close window | Right-click |
 | Dismiss menu / cancel drag | `Esc` |
 

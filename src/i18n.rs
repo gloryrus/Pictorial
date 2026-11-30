@@ -12,6 +12,8 @@ pub enum Language {
 pub struct Strings {
     pub locale: &'static str,
     pub open_button: &'static str,
+    pub play: &'static str,
+    pub pause: &'static str,
     pub pin_window: &'static str,
     pub unpin_window: &'static str,
     pub close: &'static str,
@@ -26,6 +28,8 @@ pub struct Strings {
 pub const STRINGS_RU: Strings = Strings {
     locale: "ru-RU",
     open_button: "Открыть изображение или видео",
+    play: "Воспроизвести",
+    pause: "Пауза",
     pin_window: "Закрепить поверх окон",
     unpin_window: "Открепить окно",
     close: "Закрыть",
@@ -40,6 +44,8 @@ pub const STRINGS_RU: Strings = Strings {
 pub const STRINGS_EN: Strings = Strings {
     locale: "en-US",
     open_button: "Open image or video",
+    play: "Play",
+    pause: "Pause",
     pin_window: "Pin on top",
     unpin_window: "Unpin window",
     close: "Close",

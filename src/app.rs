@@ -18,18 +18,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DragFinish, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, KillTimer, LoadCursorW, SetCursor, SetTimer, ShowWindow, IDC_ARROW, IDC_HAND,
-    IDC_SIZEALL, SIZE_MINIMIZED, SIZE_RESTORED, SW_SHOW, WA_INACTIVE, WM_ACTIVATE,
-    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SETFOCUS, WM_SHOWWINDOW, WM_SIZE, WM_TIMER,
+    KillTimer, LoadCursorW, SetCursor, SetTimer, ShowWindow, IDC_ARROW, IDC_HAND, IDC_SIZEALL,
+    SC_CLOSE, SIZE_MINIMIZED, SIZE_RESTORED, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED,
+    WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SETFOCUS, WM_SHOWWINDOW, WM_SIZE, WM_SYSCOMMAND, WM_TIMER,
 };
 
 use crate::geometry::{
-    active_work_area, apply_fullscreen_guard, clamp, compute_compact_lock_layout, intersect_rects,
+    active_work_area, clamp, compute_compact_lock_layout, intersect_rects,
     keep_view_visible_with_geometry, logical_work_areas, make_geometry_for, media_rect_for,
-    Geometry, OverlaySnapshot, Point, Rect, Size, View, HUD_HIDE_DELAY_MS, MAX_SCALE, MIN_SCALE,
-    START_WINDOW_SIZE, WHEEL_ZOOM_SPEED, ZOOM_EPS, ZOOM_SMOOTHING,
+    union_rects, Geometry, OverlaySnapshot, Point, Rect, Size, View, HUD_HIDE_DELAY_MS, MAX_SCALE,
+    MIN_SCALE, START_WINDOW_SIZE, WHEEL_ZOOM_SPEED, ZOOM_EPS, ZOOM_SMOOTHING,
 };
 use crate::i18n::Strings;
 use crate::image_loader::{
@@ -251,7 +251,7 @@ impl ViewerWindow {
             modal_dialog_open: false,
         };
 
-        app.apply_monitor_bounds(startup_monitor, false);
+        app.prepare_virtual_overlay(Some(startup_monitor));
 
         if let Some(path) = initial_file {
             app.open_path(&path);
@@ -298,7 +298,12 @@ impl ViewerWindow {
         set_window_title(self.hwnd, &title);
     }
 
-    fn remember_current_monitor(&self) {
+    fn remember_current_monitor(&mut self) {
+        let center_screen_x = (self.virtual_rect.x + self.view.center.x * self.scale_factor).round() as i32;
+        let center_screen_y = (self.virtual_rect.y + self.view.center.y * self.scale_factor).round() as i32;
+        if let Some(mon) = monitor_at_screen_point(center_screen_x, center_screen_y) {
+            self.current_monitor = mon;
+        }
         let pref = self.current_monitor.to_preference();
         let mut prefs = self.ctx.prefs.borrow_mut();
         if prefs.monitor.as_ref() != Some(&pref) {
@@ -316,6 +321,15 @@ impl ViewerWindow {
         active_work_area(&areas, point.unwrap_or(self.view.center))
     }
 
+    fn ui_clamp_area(&self, point: Option<Point>) -> Rect {
+        if self.locked {
+            Rect::new(0.0, 0.0, self.canvas.w, self.canvas.h)
+        } else {
+            self.active_work_area(point)
+                .unwrap_or_else(|| Rect::new(0.0, 0.0, self.canvas.w, self.canvas.h))
+        }
+    }
+
     fn center_on_active_monitor(&self) -> Point {
         if let Some(area) = self.active_work_area(None) {
             area.center()
@@ -324,87 +338,49 @@ impl ViewerWindow {
         }
     }
 
-    /// Binds this window strictly to a single monitor's work area (minus the
-    /// Wallpaper Engine guard) so it is never wider or taller than the monitor.
-    fn apply_monitor_bounds(&mut self, mon: MonitorInfo, save_pref: bool) {
-        let sf = if mon.scale_factor > 0.0 {
-            mon.scale_factor
+    /// Spans the entire multi-monitor virtual desktop edge-to-edge (0px screen
+    /// margin) so media can be dragged and pinned seamlessly across monitors,
+    /// while initial opening size remains bounded to the active single monitor.
+    fn prepare_virtual_overlay(&mut self, preferred_startup: Option<MonitorInfo>) {
+        let monitors = enumerate_monitors();
+        let preferred_mon = self.ctx.prefs.borrow().monitor.clone();
+        let target_mon = preferred_startup.unwrap_or_else(|| {
+            select_startup_monitor(&monitors, preferred_mon.as_ref(), cursor_screen_pos())
+        });
+
+        let sf = if target_mon.scale_factor > 0.0 {
+            target_mon.scale_factor
         } else {
             1.0
         };
-        let guarded = apply_fullscreen_guard(mon.work_area);
-        self.current_monitor = mon;
+
+        let monitor_rects: Vec<Rect> = monitors.iter().map(|m| m.monitor_rect).collect();
+        let full_virtual = union_rects(&monitor_rects).unwrap_or(target_mon.monitor_rect);
+
+        self.current_monitor = target_mon.clone();
         self.scale_factor = sf;
-        self.virtual_rect = guarded;
-        self.work_areas = vec![guarded];
+        self.virtual_rect = full_virtual;
+        self.work_areas = monitors.iter().map(|m| m.work_area).collect();
         self.canvas = Size::new(
-            (guarded.w / sf).floor().max(1.0),
-            (guarded.h / sf).floor().max(1.0),
+            (full_virtual.w / sf).floor().max(START_WINDOW_SIZE),
+            (full_virtual.h / sf).floor().max(START_WINDOW_SIZE),
         );
 
         if !self.did_place_first_media {
-            self.view.center = Point::new(self.canvas.w * 0.5, self.canvas.h * 0.5);
+            self.view.center = Point::new(
+                (target_mon.work_area.x + target_mon.work_area.w * 0.5 - full_virtual.x) / sf,
+                (target_mon.work_area.y + target_mon.work_area.h * 0.5 - full_virtual.y) / sf,
+            );
         }
 
         set_window_bounds_clean(
             self.hwnd,
-            guarded.x.round() as i32,
-            guarded.y.round() as i32,
-            guarded.w.round() as i32,
-            guarded.h.round() as i32,
+            full_virtual.x.round() as i32,
+            full_virtual.y.round() as i32,
+            full_virtual.w.round() as i32,
+            full_virtual.h.round() as i32,
             false,
         );
-
-        if save_pref {
-            self.remember_current_monitor();
-        }
-    }
-
-    fn transfer_to_monitor_during_drag(
-        &mut self,
-        new_mon: MonitorInfo,
-        screen_cursor_x: f32,
-        screen_cursor_y: f32,
-    ) {
-        let old_sf = self.scale_factor;
-        let old_v = self.virtual_rect;
-
-        // Preserve media center in physical screen coordinates while hopping monitors.
-        let center_screen_x = old_v.x + self.view.center.x * old_sf;
-        let center_screen_y = old_v.y + self.view.center.y * old_sf;
-
-        self.apply_monitor_bounds(new_mon, true);
-
-        let new_sf = self.scale_factor;
-        let new_v = self.virtual_rect;
-        let new_cursor = Point::new(
-            (screen_cursor_x - new_v.x) / new_sf,
-            (screen_cursor_y - new_v.y) / new_sf,
-        );
-        let new_center = Point::new(
-            (center_screen_x - new_v.x) / new_sf,
-            (center_screen_y - new_v.y) / new_sf,
-        );
-
-        self.drag_last_client = new_cursor;
-
-        // Re-fit geometry to the target monitor's resolution/DPI so it stays bounded.
-        if let Some(natural) = self.natural {
-            let area = self.active_work_area(Some(new_center));
-            let g = make_geometry_for(natural, self.rotation, area, self.canvas);
-            let areas = self.logical_work_areas();
-            let safe_center =
-                keep_view_visible_with_geometry(new_center, self.view.scale, g, &areas, self.canvas);
-            self.geometry = Some(g);
-            self.view.center = safe_center;
-            self.refresh_media_surface_resolution();
-            self.update_media_visual_transform();
-        } else {
-            self.view.center = new_center;
-        }
-
-        self.hud_dirty = true;
-        self.sync_ui_and_commit();
     }
 
     fn schedule_border_recheck(&self) {
@@ -725,24 +701,19 @@ impl ViewerWindow {
         self.view = safe;
         self.update_media_visual_transform();
 
-        // Fast zero-redraw HUD repositioning during drag/zoom.
+        // Fast zero-redraw HUD repositioning during drag/zoom (moves freely with media).
         if let (Some(ref mut hud), Some(g)) = (&mut self.hud_layout, self.geometry) {
             let half_w = hud.bounds.w * 0.5;
-            let cx = clamp(
-                self.view.center.x,
-                half_w + 12.0,
-                (self.canvas.w - half_w - 12.0).max(half_w + 12.0),
-            );
-            let top_y = clamp(
-                self.view.center.y + (g.box_size.h * self.view.scale) * 0.5 + 12.0,
-                12.0,
-                (self.canvas.h - hud.bounds.h - 12.0).max(12.0),
-            );
+            let cx = self.view.center.x;
+            let top_y = self.view.center.y + (g.box_size.h * self.view.scale) * 0.5 + 12.0;
             let dx = (cx - half_w) - hud.bounds.x;
             let dy = top_y - hud.bounds.y;
             if dx.abs() > 0.25 || dy.abs() > 0.25 {
                 hud.translate(dx, dy);
                 self.renderer.update_hud_position(hud.bounds, self.scale_factor);
+                if self.speed_menu_open {
+                    self.rebuild_menus();
+                }
             }
         }
 
@@ -1123,9 +1094,6 @@ impl ViewerWindow {
     }
 
     fn toggle_video_play(&mut self) {
-        if self.locked {
-            return;
-        }
         let Some(ref vp) = self.video_player else {
             return;
         };
@@ -1246,9 +1214,14 @@ impl ViewerWindow {
                     view: self.view,
                 });
 
+                let active_mon_size = self
+                    .active_work_area(Some(self.view.center))
+                    .map(|a| Size::new(a.w, a.h))
+                    .unwrap_or(self.canvas);
                 let layout = compute_compact_lock_layout(
                     media_rect,
                     self.virtual_rect,
+                    active_mon_size,
                     self.view,
                     self.scale_factor,
                 );
@@ -1462,10 +1435,11 @@ impl ViewerWindow {
             let p = self.ctx.prefs.borrow();
             (p.playback_rate, p.volume)
         };
+        let clamp_area = self.ui_clamp_area(Some(self.view.center));
         let hud = compute_hud_layout(
             g,
             self.view,
-            self.canvas,
+            clamp_area,
             self.index,
             self.files.len(),
             &file_name,
@@ -1497,7 +1471,8 @@ impl ViewerWindow {
                 .map(|v| v.speed_btn)
             {
                 let rate = self.ctx.prefs.borrow().playback_rate;
-                let layout = compute_speed_menu_layout(speed_btn, self.canvas);
+                let clamp_area = self.ui_clamp_area(Some(self.view.center));
+                let layout = compute_speed_menu_layout(speed_btn, clamp_area);
                 let _ = self.renderer.render_speed_menu(
                     &layout,
                     rate,
@@ -1513,8 +1488,15 @@ impl ViewerWindow {
         }
 
         if let Some(anchor) = self.ctx_menu_anchor {
-            let layout =
-                compute_context_menu_layout(anchor, self.canvas, self.locked, self.ctx.strings);
+            let clamp_area = self.ui_clamp_area(Some(anchor));
+            let layout = compute_context_menu_layout(
+                anchor,
+                clamp_area,
+                self.locked,
+                self.is_video() && self.video_player.is_some(),
+                self.video_paused,
+                self.ctx.strings,
+            );
             let _ = self
                 .renderer
                 .render_context_menu(&layout, self.hover, self.scale_factor);
@@ -1555,6 +1537,11 @@ impl ViewerWindow {
         }
 
         if let Some(ref menu) = self.ctx_menu_layout {
+            if let Some(play_btn) = menu.play_pause_btn {
+                if let Some(clipped) = intersect_rects(play_btn, canvas_rect) {
+                    regions.push(HitRegion::from_logical(clipped, sf, CTX_MENU_RADIUS));
+                }
+            }
             if let Some(clipped) = intersect_rects(menu.lock_btn, canvas_rect) {
                 regions.push(HitRegion::from_logical(clipped, sf, CTX_MENU_RADIUS));
             }
@@ -1586,6 +1573,11 @@ impl ViewerWindow {
 
     fn hit_test(&self, p: Point) -> HoverTarget {
         if let Some(ref menu) = self.ctx_menu_layout {
+            if let Some(play_btn) = menu.play_pause_btn {
+                if play_btn.contains(p) {
+                    return HoverTarget::CtxPlayPause;
+                }
+            }
             if menu.lock_btn.contains(p) {
                 return HoverTarget::CtxLock;
             }
@@ -1656,20 +1648,6 @@ impl ViewerWindow {
         }
 
         if self.dragging {
-            let screen_x = self.virtual_rect.x + p.x * self.scale_factor;
-            let screen_y = self.virtual_rect.y + p.y * self.scale_factor;
-            if let Some(target_mon) =
-                monitor_at_screen_point(screen_x.round() as i32, screen_y.round() as i32)
-            {
-                if !target_mon
-                    .device_name
-                    .eq_ignore_ascii_case(&self.current_monitor.device_name)
-                {
-                    self.transfer_to_monitor_during_drag(target_mon, screen_x, screen_y);
-                    return;
-                }
-            }
-
             let dx = p.x - self.drag_last_client.x;
             let dy = p.y - self.drag_last_client.y;
             self.drag_last_client = p;
@@ -1696,6 +1674,11 @@ impl ViewerWindow {
         self.activate_hud();
 
         if let Some(ref menu) = self.ctx_menu_layout {
+            if menu.play_pause_btn.map_or(false, |r| r.contains(p)) {
+                self.close_menus();
+                self.toggle_video_play();
+                return DeferredAction::None;
+            }
             if menu.lock_btn.contains(p) {
                 self.toggle_lock();
                 return DeferredAction::None;
@@ -1855,6 +1838,12 @@ impl ViewerWindow {
             return;
         }
 
+        // Allow Spacebar play/pause on videos even when pinned always-on-top.
+        if vk == VK_SPACE.0 && self.is_video() && !ctrl && !alt && !shift && !win_key {
+            self.toggle_video_play();
+            return;
+        }
+
         if self.locked || alt || shift || win_key {
             return;
         }
@@ -1919,12 +1908,12 @@ impl ViewerWindow {
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
-    ) -> (LRESULT, DeferredAction) {
+    ) -> Option<(LRESULT, DeferredAction)> {
         match msg {
             WM_MOUSEMOVE => {
                 let p = self.logical_point_from_lparam(lparam);
                 self.on_mouse_move(p);
-                (LRESULT(0), DeferredAction::None)
+                Some((LRESULT(0), DeferredAction::None))
             }
             WM_MOUSELEAVE => {
                 self.mouse_tracked = false;
@@ -1939,16 +1928,16 @@ impl ViewerWindow {
                 if !self.dragging && self.slider_drag.is_none() {
                     self.hide_hud_soon();
                 }
-                (LRESULT(0), DeferredAction::None)
+                Some((LRESULT(0), DeferredAction::None))
             }
             WM_LBUTTONDOWN => {
                 let p = self.logical_point_from_lparam(lparam);
                 let action = self.on_lbutton_down(p);
-                (LRESULT(0), action)
+                Some((LRESULT(0), action))
             }
             WM_LBUTTONUP => {
                 self.stop_drag();
-                (LRESULT(0), DeferredAction::None)
+                Some((LRESULT(0), DeferredAction::None))
             }
             WM_CAPTURECHANGED => {
                 if self.dragging || self.slider_drag.is_some() {
@@ -1956,28 +1945,27 @@ impl ViewerWindow {
                     self.slider_drag = None;
                     self.hide_hud_soon();
                 }
-                (LRESULT(0), DeferredAction::None)
+                Some((LRESULT(0), DeferredAction::None))
             }
             WM_RBUTTONUP => {
                 let p = self.logical_point_from_lparam(lparam);
                 self.on_rbutton_up(p);
-                (LRESULT(0), DeferredAction::None)
+                Some((LRESULT(0), DeferredAction::None))
             }
             WM_MOUSEWHEEL => {
                 self.on_mouse_wheel(wparam, lparam);
-                (LRESULT(0), DeferredAction::None)
+                Some((LRESULT(0), DeferredAction::None))
             }
             WM_KEYDOWN => {
                 self.on_key_down((wparam.0 & 0xFFFF) as u16);
-                (LRESULT(0), DeferredAction::None)
+                Some((LRESULT(0), DeferredAction::None))
             }
             WM_SETCURSOR => {
-                let res = if (lparam.0 & 0xFFFF) as u32 == 1 {
-                    self.on_set_cursor()
+                if (lparam.0 & 0xFFFF) as u32 == 1 {
+                    Some((self.on_set_cursor(), DeferredAction::None))
                 } else {
-                    unsafe { DefWindowProcW(self.hwnd, msg, wparam, lparam) }
-                };
-                (res, DeferredAction::None)
+                    None
+                }
             }
             WM_TIMER => {
                 match wparam.0 {
@@ -2006,15 +1994,15 @@ impl ViewerWindow {
                     }
                     _ => {}
                 }
-                (LRESULT(0), DeferredAction::None)
+                Some((LRESULT(0), DeferredAction::None))
             }
             WM_APP_IMAGE_LOADED => {
                 self.on_image_loaded();
-                (LRESULT(0), DeferredAction::None)
+                Some((LRESULT(0), DeferredAction::None))
             }
             WM_APP_VIDEO_EVENT => {
                 self.on_video_event(wparam.0 as i32, lparam.0 as u32);
-                (LRESULT(0), DeferredAction::None)
+                Some((LRESULT(0), DeferredAction::None))
             }
             WM_DROPFILES => {
                 let hdrop = HDROP(wparam.0 as *mut _);
@@ -2035,7 +2023,7 @@ impl ViewerWindow {
                 } else {
                     DeferredAction::OpenAdditionalFiles(extra)
                 };
-                (LRESULT(0), action)
+                Some((LRESULT(0), action))
             }
             WM_ACTIVATE => {
                 let state = (wparam.0 & 0xFFFF) as u32;
@@ -2049,13 +2037,13 @@ impl ViewerWindow {
                     self.apply_hit_regions();
                     self.schedule_border_recheck();
                 }
-                (LRESULT(0), DeferredAction::None)
+                Some((LRESULT(0), DeferredAction::None))
             }
             WM_SETFOCUS => {
                 disable_window_border(self.hwnd);
                 self.refresh_folder();
                 self.apply_hit_regions();
-                (LRESULT(0), DeferredAction::None)
+                Some((LRESULT(0), DeferredAction::None))
             }
             WM_SIZE => {
                 let kind = wparam.0 as u32;
@@ -2095,28 +2083,34 @@ impl ViewerWindow {
                     self.schedule_border_recheck();
                     self.update_frame_timer();
                 }
-                (LRESULT(0), DeferredAction::None)
+                Some((LRESULT(0), DeferredAction::None))
             }
             WM_SHOWWINDOW => {
                 if wparam.0 != 0 {
                     disable_window_border(self.hwnd);
                     self.apply_hit_regions();
                 }
-                (LRESULT(0), DeferredAction::None)
+                Some((LRESULT(0), DeferredAction::None))
             }
             WM_DPICHANGED | WM_DISPLAYCHANGE => {
                 if !self.locked {
-                    let monitors = enumerate_monitors();
-                    let pref = self.current_monitor.to_preference();
-                    let updated =
-                        select_startup_monitor(&monitors, Some(&pref), cursor_screen_pos());
-                    self.apply_monitor_bounds(updated, false);
+                    let old_v = self.virtual_rect;
+                    let old_sf = self.scale_factor;
+                    let center_screen_x = old_v.x + self.view.center.x * old_sf;
+                    let center_screen_y = old_v.y + self.view.center.y * old_sf;
+
+                    self.prepare_virtual_overlay(None);
+
+                    let new_center = Point::new(
+                        (center_screen_x - self.virtual_rect.x) / self.scale_factor,
+                        (center_screen_y - self.virtual_rect.y) / self.scale_factor,
+                    );
                     if let Some(natural) = self.natural {
-                        let area = self.active_work_area(Some(self.view.center));
+                        let area = self.active_work_area(Some(new_center));
                         let g = make_geometry_for(natural, self.rotation, area, self.canvas);
                         let areas = self.logical_work_areas();
                         let c = keep_view_visible_with_geometry(
-                            self.view.center,
+                            new_center,
                             self.view.scale,
                             g,
                             &areas,
@@ -2130,9 +2124,17 @@ impl ViewerWindow {
                     self.hud_dirty = true;
                     self.sync_ui_and_commit();
                 }
-                (LRESULT(0), DeferredAction::None)
+                Some((LRESULT(0), DeferredAction::None))
             }
-            WM_CLOSE => (LRESULT(0), DeferredAction::CloseWindow),
+            WM_SYSCOMMAND => {
+                // Handle taskbar "Close window" & Alt+F4 outside DefWindowProcW to avoid RefCell re-entrancy.
+                if (wparam.0 as u32 & 0xFFF0) == SC_CLOSE {
+                    Some((LRESULT(0), DeferredAction::CloseWindow))
+                } else {
+                    None
+                }
+            }
+            WM_CLOSE => Some((LRESULT(0), DeferredAction::CloseWindow)),
             WM_DESTROY => {
                 self.remember_current_monitor();
                 self.unload_current_media();
@@ -2143,13 +2145,16 @@ impl ViewerWindow {
                     let _ = KillTimer(Some(self.hwnd), TIMER_ANIM_IMAGE);
                     let _ = KillTimer(Some(self.hwnd), TIMER_BORDER_RECHECK);
                 }
-                (LRESULT(0), DeferredAction::WindowDestroyed)
+                Some((LRESULT(0), DeferredAction::WindowDestroyed))
             }
-            _ => (
-                unsafe { DefWindowProcW(self.hwnd, msg, wparam, lparam) },
-                DeferredAction::None,
-            ),
+            _ => None,
         }
+    }
+}
+
+impl Drop for ViewerWindow {
+    fn drop(&mut self) {
+        self.unload_current_media();
     }
 }
 

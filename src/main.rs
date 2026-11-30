@@ -214,7 +214,7 @@ unsafe extern "system" fn viewer_wnd_proc(
         if let Ok(mut guard) = cell.try_borrow_mut() {
             if let Some(host) = guard.as_mut() {
                 if let Some(win) = host.windows.get_mut(&(hwnd.0 as isize)) {
-                    handled = Some(win.handle_message(msg, wparam, lparam));
+                    handled = win.handle_message(msg, wparam, lparam);
                 }
             }
         }

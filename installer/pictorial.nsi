@@ -160,6 +160,7 @@ Section "Install"
   !insertmacro APP_ASSOCIATE "ts"   "Pictorial Video" "Видео"
   !insertmacro APP_ASSOCIATE "m2ts" "Pictorial Video" "Видео"
 
+  WriteRegStr HKLM "Software\Classes\Applications\${MAINBINARYNAME}.exe" "FriendlyAppName" "${PRODUCTNAME}"
   WriteRegStr HKLM "Software\Classes\Applications\${MAINBINARYNAME}.exe\shell\open\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
   !insertmacro UPDATE_FILE_ASSOC
 

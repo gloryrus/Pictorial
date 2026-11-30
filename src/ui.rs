@@ -34,6 +34,7 @@ pub enum HoverTarget {
     HudSpeed,
     HudVolume,
     SpeedOption(usize),
+    CtxPlayPause,
     CtxLock,
     CtxClose,
 }
@@ -72,6 +73,8 @@ pub struct VideoControlsLayout {
 #[derive(Clone, Debug)]
 pub struct ContextMenuLayout {
     pub bounds: Rect,
+    pub play_pause_btn: Option<Rect>,
+    pub play_pause_label: Option<&'static str>,
     pub lock_btn: Rect,
     pub close_btn: Rect,
     pub lock_label: &'static str,
@@ -105,7 +108,7 @@ pub fn speed_label(rate: f64) -> String {
 pub fn compute_hud_layout(
     geometry: Geometry,
     view: View,
-    canvas: Size,
+    clamp_area: Rect,
     index: usize,
     total: usize,
     file_name: &str,
@@ -117,12 +120,13 @@ pub fn compute_hud_layout(
     strings: &'static Strings,
 ) -> HudLayout {
     let title_text = format!("{}/{} · {}", index + 1, total, file_name);
-    let max_hud_w = 760.0f32.min((canvas.w - 36.0).max(200.0));
+    let max_hud_w = 760.0f32.min((clamp_area.w - 36.0).max(200.0));
 
     let hud_w = if is_video {
-        720.0f32.min((canvas.w - 36.0).max(260.0)).min(max_hud_w)
+        720.0f32
+            .min((clamp_area.w - 36.0).max(260.0))
+            .min(max_hud_w)
     } else {
-        // Estimate clean pill width based on character count.
         let est_text_w = title_text.chars().count() as f32 * 7.6 + 14.0;
         let needed = HUD_PAD_X * 2.0 + 26.0 + 14.0 + est_text_w + 14.0 + 26.0;
         needed.clamp(180.0, max_hud_w)
@@ -135,16 +139,9 @@ pub fn compute_hud_layout(
     };
 
     let half_w = hud_w * 0.5;
-    let center_x = clamp(
-        view.center.x,
-        half_w + 12.0,
-        (canvas.w - half_w - 12.0).max(half_w + 12.0),
-    );
-    let top_y = clamp(
-        view.center.y + (geometry.box_size.h * view.scale) * 0.5 + 12.0,
-        12.0,
-        (canvas.h - hud_h - 12.0).max(12.0),
-    );
+    // Follow the media directly without catching on monitor edges or seams.
+    let center_x = view.center.x;
+    let top_y = view.center.y + (geometry.box_size.h * view.scale) * 0.5 + 12.0;
 
     let bounds = Rect::new(center_x - half_w, top_y, hud_w, hud_h);
     let inner_x = bounds.x + HUD_PAD_X;
@@ -244,26 +241,48 @@ pub fn compute_hud_layout(
 
 pub fn compute_context_menu_layout(
     anchor: Point,
-    canvas: Size,
+    clamp_area: Rect,
     locked: bool,
+    is_video: bool,
+    video_paused: bool,
     strings: &'static Strings,
 ) -> ContextMenuLayout {
-    let w = CTX_MENU_WIDTH.min((canvas.w - MENU_EDGE_PADDING * 2.0).max(120.0));
-    let h = CTX_MENU_BTN_HEIGHT * 2.0 + CTX_MENU_GAP;
+    let w = CTX_MENU_WIDTH.min((clamp_area.w - MENU_EDGE_PADDING * 2.0).max(120.0));
+    let btn_count = if is_video { 3 } else { 2 };
+    let h = CTX_MENU_BTN_HEIGHT * btn_count as f32 + CTX_MENU_GAP * (btn_count - 1) as f32;
 
-    let max_x = (canvas.w - w - MENU_EDGE_PADDING).max(MENU_EDGE_PADDING);
-    let max_y = (canvas.h - h - MENU_EDGE_PADDING).max(MENU_EDGE_PADDING);
-    let x = clamp(anchor.x, MENU_EDGE_PADDING, max_x);
-    let y = clamp(anchor.y, MENU_EDGE_PADDING, max_y);
+    let (x, y) = if locked {
+        // Inside compact pinned window, keep menu inside window bounds so buttons stay clickable.
+        let min_x = clamp_area.x + MENU_EDGE_PADDING;
+        let max_x = (clamp_area.right() - w - MENU_EDGE_PADDING).max(min_x);
+        let min_y = clamp_area.y + MENU_EDGE_PADDING;
+        let max_y = (clamp_area.bottom() - h - MENU_EDGE_PADDING).max(min_y);
+        (clamp(anchor.x, min_x, max_x), clamp(anchor.y, min_y, max_y))
+    } else {
+        // In free mode, open directly at cursor across monitors and near screen edges.
+        (anchor.x, anchor.y)
+    };
 
     let bounds = Rect::new(x, y, w, h);
-    let lock_btn = Rect::new(x, y, w, CTX_MENU_BTN_HEIGHT);
-    let close_btn = Rect::new(
-        x,
-        y + CTX_MENU_BTN_HEIGHT + CTX_MENU_GAP,
-        w,
-        CTX_MENU_BTN_HEIGHT,
-    );
+    let mut cur_y = y;
+
+    let (play_pause_btn, play_pause_label) = if is_video {
+        let r = Rect::new(x, cur_y, w, CTX_MENU_BTN_HEIGHT);
+        cur_y += CTX_MENU_BTN_HEIGHT + CTX_MENU_GAP;
+        let lbl = if video_paused {
+            strings.play
+        } else {
+            strings.pause
+        };
+        (Some(r), Some(lbl))
+    } else {
+        (None, None)
+    };
+
+    let lock_btn = Rect::new(x, cur_y, w, CTX_MENU_BTN_HEIGHT);
+    cur_y += CTX_MENU_BTN_HEIGHT + CTX_MENU_GAP;
+    let close_btn = Rect::new(x, cur_y, w, CTX_MENU_BTN_HEIGHT);
+
     let lock_label = if locked {
         strings.unpin_window
     } else {
@@ -272,6 +291,8 @@ pub fn compute_context_menu_layout(
 
     ContextMenuLayout {
         bounds,
+        play_pause_btn,
+        play_pause_label,
         lock_btn,
         close_btn,
         lock_label,
@@ -279,28 +300,14 @@ pub fn compute_context_menu_layout(
     }
 }
 
-pub fn compute_speed_menu_layout(speed_btn: Rect, canvas: Size) -> SpeedMenuLayout {
+pub fn compute_speed_menu_layout(speed_btn: Rect, _clamp_area: Rect) -> SpeedMenuLayout {
     let count = VIDEO_SPEEDS.len();
     let pad = 4.0;
     let w = SPEED_POPUP_WIDTH.max(speed_btn.w);
     let h = pad * 2.0 + count as f32 * SPEED_ITEM_HEIGHT;
 
-    let x = clamp(
-        speed_btn.x + (speed_btn.w - w) * 0.5,
-        MENU_EDGE_PADDING,
-        (canvas.w - w - MENU_EDGE_PADDING).max(MENU_EDGE_PADDING),
-    );
-    // Prefer opening above the speed button so it doesn't go off-screen at the bottom.
-    let above_y = speed_btn.y - SPEED_POPUP_GAP - h;
-    let y = if above_y >= MENU_EDGE_PADDING {
-        above_y
-    } else {
-        clamp(
-            speed_btn.bottom() + SPEED_POPUP_GAP,
-            MENU_EDGE_PADDING,
-            (canvas.h - h - MENU_EDGE_PADDING).max(MENU_EDGE_PADDING),
-        )
-    };
+    let x = speed_btn.x + (speed_btn.w - w) * 0.5;
+    let y = speed_btn.y - SPEED_POPUP_GAP - h;
 
     let bounds = Rect::new(x, y, w, h);
     let mut items = Vec::with_capacity(count);

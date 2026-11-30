@@ -356,6 +356,8 @@ impl VideoPlayer {
 
     pub fn shutdown(&mut self) {
         unsafe {
+            let _ = self.engine.Pause();
+            let _ = self.engine.SetVolume(0.0);
             let _ = self.engine.Shutdown();
         }
         self.swap_chain = None;
