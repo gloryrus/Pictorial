@@ -2,20 +2,22 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
-use windows::core::{BOOL, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows::core::{BOOL, GUID, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, PROPERTYKEY, RECT};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::{
     CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, EnumDisplayMonitors,
     GetMonitorInfoW, MonitorFromPoint, SetWindowRgn, HDC, HMONITOR, MONITORINFOEXW,
     MONITOR_DEFAULTTONEAREST, RGN_OR,
 };
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{
-    DragQueryFileW, FileOpenDialog, IFileOpenDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
-    FOS_PATHMUSTEXIST, HDROP, SIGDN_FILESYSPATH,
+    DragQueryFileW, FileOpenDialog, IFileOpenDialog, SetCurrentProcessExplicitAppUserModelID,
+    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, HDROP, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos,
@@ -235,6 +237,56 @@ pub fn select_startup_monitor(
             scale_factor: 1.0,
             is_primary: true,
         })
+}
+
+pub fn set_process_app_user_model_id() {
+    let id = to_wide_null("Farika.Pictorial");
+    unsafe {
+        let _ = SetCurrentProcessExplicitAppUserModelID(PCWSTR(id.as_ptr()));
+    }
+}
+
+/// Explicitly sets the Windows Taskbar Jump List name ("Pictorial"), icon,
+/// relaunch command, and AppUserModelID on the window so Windows never shows
+/// stale MuiCache or older installed-shortcut descriptions in the taskbar menu.
+pub fn configure_window_taskbar_identity(hwnd: HWND) {
+    const PKEY_AUM_RELAUNCH_COMMAND: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3),
+        pid: 2,
+    };
+    const PKEY_AUM_RELAUNCH_ICON: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3),
+        pid: 3,
+    };
+    const PKEY_AUM_RELAUNCH_NAME: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3),
+        pid: 4,
+    };
+    const PKEY_AUM_ID: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3),
+        pid: 5,
+    };
+
+    unsafe {
+        let Ok(store) = SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd) else {
+            return;
+        };
+        let app_id = PROPVARIANT::from("Farika.Pictorial");
+        let display_name = PROPVARIANT::from("Pictorial");
+        let _ = store.SetValue(&PKEY_AUM_ID, &app_id);
+        let _ = store.SetValue(&PKEY_AUM_RELAUNCH_NAME, &display_name);
+
+        if let Ok(exe) = std::env::current_exe() {
+            let exe_str = exe.to_string_lossy();
+            let cmd_str = format!("\"{exe_str}\"");
+            let icon_str = format!("{exe_str},0");
+            let cmd = PROPVARIANT::from(cmd_str.as_str());
+            let icon = PROPVARIANT::from(icon_str.as_str());
+            let _ = store.SetValue(&PKEY_AUM_RELAUNCH_COMMAND, &cmd);
+            let _ = store.SetValue(&PKEY_AUM_RELAUNCH_ICON, &icon);
+        }
+        let _ = store.Commit();
+    }
 }
 
 pub fn set_window_title(hwnd: HWND, title: &str) {

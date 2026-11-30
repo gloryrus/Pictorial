@@ -42,7 +42,9 @@ use crate::media::{is_supported_media, startup_files};
 use crate::prefs::load_preferences;
 use crate::renderer::SharedGraphics;
 use crate::video::MediaFoundationGuard;
-use crate::win_util::open_media_file_dialog;
+use crate::win_util::{
+    configure_window_taskbar_identity, open_media_file_dialog, set_process_app_user_model_id,
+};
 
 const VIEWER_CLASS: PCWSTR = w!("PictorialWindowClass");
 const IPC_HOST_CLASS: PCWSTR = w!("PictorialIpcHostClass");
@@ -139,6 +141,7 @@ impl AppHost {
         unsafe {
             DragAcceptFiles(hwnd, true);
         }
+        configure_window_taskbar_identity(hwnd);
 
         let cascade = self.spawn_counter;
         self.spawn_counter = self.spawn_counter.wrapping_add(1);
@@ -330,6 +333,7 @@ fn run() -> Result<(), String> {
             .ok()
             .map_err(|e| format!("CoInitializeEx failed: {e}"))?;
     }
+    set_process_app_user_model_id();
 
     struct ComGuard;
     impl Drop for ComGuard {
