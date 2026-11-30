@@ -1,15 +1,6 @@
-node_modules/
-dist/
-build/
-src-tauri/target/
 target/
 *.exe
 *.msi
-*.dmg
-*.app
-*.AppImage
-*.deb
-*.rpm
 *.rlib
 *.rmeta
 *.lib
@@ -22,4 +13,3 @@ target/
 Thumbs.db
 .vscode/
 .idea/
-src-tauri/icons/preview.png

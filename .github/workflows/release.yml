@@ -1,4 +1,4 @@
-﻿name: Build Pictorial setup.exe
+name: Build Pictorial setup.exe
 
 on:
   push:
@@ -10,7 +10,7 @@ on:
       tag:
         description: "Release tag"
         required: true
-        default: "v0.1.1"
+        default: "v0.2.0"
 
 permissions:
   contents: write
@@ -26,29 +26,63 @@ jobs:
       - name: Download source code
         uses: actions/checkout@v4
 
-      - name: Install Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
 
-      - name: Compile and publish setup.exe
-        uses: tauri-apps/tauri-action@v0
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Build NSIS installer
+        shell: pwsh
+        run: |
+          $version = "${{ env.RELEASE_TAG }}".TrimStart("v")
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            $version = "0.2.0"
+          }
+          $parts = @($version.Split('.'))
+          while ($parts.Count -lt 4) { $parts += "0" }
+          $versionWithBuild = ($parts[0..3] -join '.')
+          $makensis = Get-Command makensis -ErrorAction SilentlyContinue
+          if (-not $makensis) {
+            if (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
+              $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+            } else {
+              choco install nsis -y
+              $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+            }
+          } else {
+            $makensis = $makensis.Source
+          }
+          & $makensis "/DVERSION=$version" "/DVERSION_WITH_BUILD=$versionWithBuild" "/DEXE_PATH=..\target\release\Pictorial.exe" "/DICON_PATH=..\assets\icon.ico" "/DOUT_FILE=..\target\release\Pictorial_${version}_x64-setup.exe" "installer\pictorial.nsi"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          echo "SETUP_FILE=target/release/Pictorial_${version}_x64-setup.exe" >> $env:GITHUB_ENV
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pictorial-windows-x64
+          path: |
+            target/release/Pictorial.exe
+            ${{ env.SETUP_FILE }}
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ env.RELEASE_TAG }}
-          releaseName: "Pictorial ${{ env.RELEASE_TAG }}"
-          releaseBody: "Установщик Pictorial для Windows."
-          releaseDraft: false
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "Pictorial ${{ env.RELEASE_TAG }}"
+          body: "Нативная сборка Pictorial на Rust (Win32 + Direct2D + DirectComposition + Media Foundation) для Windows без WebView2."
+          draft: false
           prerelease: false
-          args: --bundles nsis
-          uploadWorkflowArtifacts: true
+          files: |
+            ${{ env.SETUP_FILE }}
+            target/release/Pictorial.exe
