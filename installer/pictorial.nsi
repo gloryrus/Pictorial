@@ -33,7 +33,7 @@ SetCompressor /SOLID lzma
 !define SHCNE_ASSOCCHANGED 0x08000000
 !define SHCNF_FLUSH        0x1000
 
-Name "${PRODUCTNAME} ${VERSION}"
+Name "${PRODUCTNAME}"
 OutFile "${OUT_FILE}"
 InstallDir "$PROGRAMFILES64\${PRODUCTNAME}"
 InstallDirRegKey HKLM "${MANUPRODUCTKEY}" ""

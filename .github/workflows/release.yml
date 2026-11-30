@@ -61,7 +61,7 @@ jobs:
           } else {
             $makensis = $makensis.Source
           }
-          & $makensis "/DVERSION=$version" "/DVERSION_WITH_BUILD=$versionWithBuild" "/DEXE_PATH=..\target\release\Pictorial.exe" "/DICON_PATH=..\assets\icon.ico" "/DOUT_FILE=..\target\release\Pictorial_${version}_x64-setup.exe" "installer\pictorial.nsi"
+          & $makensis "/INPUTCHARSET" "UTF8" "/DVERSION=$version" "/DVERSION_WITH_BUILD=$versionWithBuild" "/DEXE_PATH=..\target\release\Pictorial.exe" "/DICON_PATH=..\assets\icon.ico" "/DOUT_FILE=..\target\release\Pictorial_${version}_x64-setup.exe" "installer\pictorial.nsi"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           echo "SETUP_FILE=target/release/Pictorial_${version}_x64-setup.exe" >> $env:GITHUB_ENV
 
