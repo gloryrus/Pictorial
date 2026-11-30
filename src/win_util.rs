@@ -27,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::geometry::Rect;
+use crate::i18n::Strings;
 use crate::media::{is_supported_media, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS};
 use crate::prefs::MonitorPreference;
 
@@ -410,7 +411,7 @@ fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-pub fn open_media_file_dialog(owner: HWND) -> Option<PathBuf> {
+pub fn open_media_file_dialog(owner: HWND, strings: &Strings) -> Option<PathBuf> {
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -431,11 +432,11 @@ pub fn open_media_file_dialog(owner: HWND) -> Option<PathBuf> {
             .join(";");
         let all_spec = format!("{img_spec};{vid_spec}");
 
-        let n_media = to_wide_null("Медиафайлы");
+        let n_media = to_wide_null(strings.filter_media);
         let s_media = to_wide_null(&all_spec);
-        let n_img = to_wide_null("Изображения");
+        let n_img = to_wide_null(strings.filter_images);
         let s_img = to_wide_null(&img_spec);
-        let n_vid = to_wide_null("Видео");
+        let n_vid = to_wide_null(strings.filter_videos);
         let s_vid = to_wide_null(&vid_spec);
 
         let filters = [

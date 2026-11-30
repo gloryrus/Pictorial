@@ -2,6 +2,7 @@
 
 mod app;
 mod geometry;
+mod i18n;
 mod image_loader;
 mod media;
 mod prefs;
@@ -35,6 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::app::{DeferredAction, SharedAppContext, ViewerWindow, APP_NAME};
 use crate::geometry::START_WINDOW_SIZE;
+use crate::i18n::Language;
 use crate::image_loader::AsyncImageLoader;
 use crate::media::{is_supported_media, startup_files};
 use crate::prefs::load_preferences;
@@ -225,15 +227,19 @@ unsafe extern "system" fn viewer_wnd_proc(
                 let _ = DestroyWindow(hwnd);
             },
             DeferredAction::OpenFileDialog => {
-                let started = APP_HOST.with(|cell| {
-                    cell.borrow_mut()
-                        .as_mut()
-                        .and_then(|h| h.windows.get_mut(&(hwnd.0 as isize)))
-                        .map(|w| w.begin_open_dialog())
-                        .unwrap_or(false)
+                let started_strings = APP_HOST.with(|cell| {
+                    let mut guard = cell.borrow_mut();
+                    let host = guard.as_mut()?;
+                    let strings = host.ctx.strings;
+                    let win = host.windows.get_mut(&(hwnd.0 as isize))?;
+                    if win.begin_open_dialog() {
+                        Some(strings)
+                    } else {
+                        None
+                    }
                 });
-                if started {
-                    let selected = open_media_file_dialog(hwnd);
+                if let Some(strings) = started_strings {
+                    let selected = open_media_file_dialog(hwnd, strings);
                     APP_HOST.with(|cell| {
                         if let Some(host) = cell.borrow_mut().as_mut() {
                             if let Some(win) = host.windows.get_mut(&(hwnd.0 as isize)) {
@@ -416,13 +422,15 @@ fn run() -> Result<(), String> {
         return Err("RegisterClassExW failed".to_string());
     }
 
-    let graphics = SharedGraphics::new()?;
+    let strings = Language::detect().strings();
+    let graphics = SharedGraphics::new(strings.locale)?;
     let image_loader = AsyncImageLoader::new();
     let prefs = RefCell::new(load_preferences());
     let ctx = Rc::new(SharedAppContext {
         graphics,
         image_loader,
         prefs,
+        strings,
     });
 
     let mut host = AppHost {

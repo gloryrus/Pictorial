@@ -99,7 +99,7 @@ pub struct SharedGraphics {
 }
 
 impl SharedGraphics {
-    pub fn new() -> Result<Rc<Self>, String> {
+    pub fn new(locale: &str) -> Result<Rc<Self>, String> {
         unsafe {
             let feature_levels = [
                 D3D_FEATURE_LEVEL_11_1,
@@ -173,36 +173,42 @@ impl SharedGraphics {
                 16.0,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
+                locale,
             )?;
             let fmt_hud_title = create_text_format(
                 &dwrite_factory,
                 13.0,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
+                locale,
             )?;
             let fmt_hud_small = create_text_format(
                 &dwrite_factory,
                 12.0,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
+                locale,
             )?;
             let fmt_hud_small_center = create_text_format(
                 &dwrite_factory,
                 12.0,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
+                locale,
             )?;
             let fmt_menu = create_text_format(
                 &dwrite_factory,
                 13.0,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
+                locale,
             )?;
             let fmt_error = create_text_format(
                 &dwrite_factory,
                 14.0,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
+                locale,
             )?;
 
             let ellipsis_sign = dwrite_factory
@@ -669,7 +675,13 @@ impl WindowRenderer {
         }
     }
 
-    pub fn render_open_button(&mut self, rect: Rect, hovered: bool, sf: f32) -> Result<(), String> {
+    pub fn render_open_button(
+        &mut self,
+        rect: Rect,
+        hovered: bool,
+        label: &str,
+        sf: f32,
+    ) -> Result<(), String> {
         let phys_w = ((rect.w * sf).ceil() as u32).max(1);
         let phys_h = ((rect.h * sf).ceil() as u32).max(1);
 
@@ -750,7 +762,7 @@ impl WindowRenderer {
                 &dc,
                 &self.shared.fmt_open,
                 &fg,
-                "Открыть изображение или видео",
+                label,
                 Rect::new(0.0, 0.0, rect.w, rect.h),
                 false,
             );
@@ -1150,7 +1162,7 @@ pub(crate) unsafe fn paint_hud_contents(
             dc,
             &shared.fmt_hud_small,
             &text_muted,
-            "Громкость",
+            v.volume_label,
             local_rect(v.volume_label_rect, hud.bounds),
             false,
         );
@@ -1250,7 +1262,7 @@ pub(crate) unsafe fn paint_context_menu_contents(
 
     let buttons = [
         (menu.lock_btn, menu.lock_label, hover == HoverTarget::CtxLock),
-        (menu.close_btn, "Закрыть", hover == HoverTarget::CtxClose),
+        (menu.close_btn, menu.close_label, hover == HoverTarget::CtxClose),
     ];
 
     for (btn_rect, label, is_hover) in buttons {
@@ -1285,9 +1297,10 @@ fn create_text_format(
     size: f32,
     weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
     align: windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT,
+    locale_name: &str,
 ) -> Result<IDWriteTextFormat, String> {
     let font = to_wide_null("Segoe UI");
-    let locale = to_wide_null("ru-RU");
+    let locale = to_wide_null(locale_name);
     unsafe {
         let fmt = factory
             .CreateTextFormat(
@@ -1865,73 +1878,83 @@ mod screenshot_gen {
     #[test]
     #[ignore]
     fn render_readme_screenshots() {
+        use crate::i18n::{STRINGS_EN, STRINGS_RU};
+
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let shared = SharedGraphics::new().expect("SharedGraphics");
-            let out_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            let root_out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("docs")
                 .join("screenshots");
 
-            // 1. Frameless image viewer + floating HUD
-            render_scene_to_png(&shared, 1200, 720, &out_dir.join("viewer-hud.png"), |dc, w, h| {
-                draw_desktop_backdrop(dc, w, h);
-                let img_w = 720.0;
-                let img_h = 440.0;
-                let center = Point::new(w * 0.5, h * 0.44);
-                let img_r = Rect::new(center.x - img_w * 0.5, center.y - img_h * 0.5, img_w, img_h);
-                draw_sunset_photo(&shared, dc, img_r);
+            let variants = [
+                (root_out.clone(), &STRINGS_RU),
+                (root_out.join("en"), &STRINGS_EN),
+            ];
 
-                let g = Geometry { image: Size::new(img_w, img_h), box_size: Size::new(img_w, img_h) };
-                let view = View { scale: 1.0, center };
-                let hud = compute_hud_layout(g, view, Size::new(w, h), 1, 14, "mountain_sunset.jpg", false, 0.0, 0.0, 1.0, 1.0);
-                dc.SetTransform(&Matrix3x2::translation(hud.bounds.x, hud.bounds.y));
-                let _ = paint_hud_contents(&shared, dc, &hud, true, HoverTarget::HudNext);
-                dc.SetTransform(&Matrix3x2::identity());
-            });
+            for (out_dir, strings) in variants {
+                let shared = SharedGraphics::new(strings.locale).expect("SharedGraphics");
 
-            // 2. Video player HUD + open speed selector
-            render_scene_to_png(&shared, 1200, 720, &out_dir.join("video-controls.png"), |dc, w, h| {
-                draw_desktop_backdrop(dc, w, h);
-                let vid_w = 768.0;
-                let vid_h = 432.0;
-                let center = Point::new(w * 0.5, h * 0.42);
-                let vid_r = Rect::new(center.x - vid_w * 0.5, center.y - vid_h * 0.5, vid_w, vid_h);
-                draw_video_frame(&shared, dc, vid_r);
+                // 1. Frameless image viewer + floating HUD
+                render_scene_to_png(&shared, 1200, 720, &out_dir.join("viewer-hud.png"), |dc, w, h| {
+                    draw_desktop_backdrop(dc, w, h);
+                    let img_w = 720.0;
+                    let img_h = 440.0;
+                    let center = Point::new(w * 0.5, h * 0.44);
+                    let img_r = Rect::new(center.x - img_w * 0.5, center.y - img_h * 0.5, img_w, img_h);
+                    draw_sunset_photo(&shared, dc, img_r);
 
-                let g = Geometry { image: Size::new(vid_w, vid_h), box_size: Size::new(vid_w, vid_h) };
-                let view = View { scale: 1.0, center };
-                let hud = compute_hud_layout(g, view, Size::new(w, h), 0, 5, "promo_reel.mp4", true, 42.0, 135.0, 1.5, 0.8);
-                dc.SetTransform(&Matrix3x2::translation(hud.bounds.x, hud.bounds.y));
-                let _ = paint_hud_contents(&shared, dc, &hud, false, HoverTarget::HudSpeed);
+                    let g = Geometry { image: Size::new(img_w, img_h), box_size: Size::new(img_w, img_h) };
+                    let view = View { scale: 1.0, center };
+                    let hud = compute_hud_layout(g, view, Size::new(w, h), 1, 14, "mountain_sunset.jpg", false, 0.0, 0.0, 1.0, 1.0, strings);
+                    dc.SetTransform(&Matrix3x2::translation(hud.bounds.x, hud.bounds.y));
+                    let _ = paint_hud_contents(&shared, dc, &hud, true, HoverTarget::HudNext);
+                    dc.SetTransform(&Matrix3x2::identity());
+                });
 
-                if let Some(ref v) = hud.video {
-                    let speed_menu = compute_speed_menu_layout(v.speed_btn, Size::new(w, h));
-                    dc.SetTransform(&Matrix3x2::translation(speed_menu.bounds.x, speed_menu.bounds.y));
-                    let _ = paint_speed_menu_contents(&shared, dc, &speed_menu, 1.5, HoverTarget::SpeedOption(2));
-                }
-                dc.SetTransform(&Matrix3x2::identity());
-            });
+                // 2. Video player HUD + open speed selector
+                render_scene_to_png(&shared, 1200, 720, &out_dir.join("video-controls.png"), |dc, w, h| {
+                    draw_desktop_backdrop(dc, w, h);
+                    let vid_w = 768.0;
+                    let vid_h = 432.0;
+                    let center = Point::new(w * 0.5, h * 0.42);
+                    let vid_r = Rect::new(center.x - vid_w * 0.5, center.y - vid_h * 0.5, vid_w, vid_h);
+                    draw_video_frame(&shared, dc, vid_r);
 
-            // 3. Pinned always-on-top compact window over code editor + context menu
-            render_scene_to_png(&shared, 1200, 720, &out_dir.join("pinned-mode.png"), |dc, w, h| {
-                draw_desktop_backdrop(dc, w, h);
-                draw_code_editor_background(&shared, dc, w, h);
+                    let g = Geometry { image: Size::new(vid_w, vid_h), box_size: Size::new(vid_w, vid_h) };
+                    let view = View { scale: 1.0, center };
+                    let hud = compute_hud_layout(g, view, Size::new(w, h), 0, 5, "promo_reel.mp4", true, 42.0, 135.0, 1.5, 0.8, strings);
+                    dc.SetTransform(&Matrix3x2::translation(hud.bounds.x, hud.bounds.y));
+                    let _ = paint_hud_contents(&shared, dc, &hud, false, HoverTarget::HudSpeed);
 
-                let pin_r = Rect::new(w - 430.0, 72.0, 350.0, 224.0);
-                // Subtle drop shadow behind pinned reference over editor
-                let shadow = dc.CreateSolidColorBrush(&color_rgba(0, 0, 0, 0.42), None).unwrap();
-                dc.FillRectangle(&D2D_RECT_F { left: pin_r.x + 4.0, top: pin_r.y + 8.0, right: pin_r.right() + 6.0, bottom: pin_r.bottom() + 10.0 }, &shadow);
-                draw_sunset_photo(&shared, dc, pin_r);
+                    if let Some(ref v) = hud.video {
+                        let speed_menu = compute_speed_menu_layout(v.speed_btn, Size::new(w, h));
+                        dc.SetTransform(&Matrix3x2::translation(speed_menu.bounds.x, speed_menu.bounds.y));
+                        let _ = paint_speed_menu_contents(&shared, dc, &speed_menu, 1.5, HoverTarget::SpeedOption(2));
+                    }
+                    dc.SetTransform(&Matrix3x2::identity());
+                });
 
-                let menu = compute_context_menu_layout(
-                    Point::new(pin_r.x + 128.0, pin_r.y + 116.0),
-                    Size::new(w, h),
-                    true,
-                );
-                dc.SetTransform(&Matrix3x2::translation(menu.bounds.x, menu.bounds.y));
-                let _ = paint_context_menu_contents(&shared, dc, &menu, HoverTarget::CtxLock);
-                dc.SetTransform(&Matrix3x2::identity());
-            });
+                // 3. Pinned always-on-top compact window over code editor + context menu
+                render_scene_to_png(&shared, 1200, 720, &out_dir.join("pinned-mode.png"), |dc, w, h| {
+                    draw_desktop_backdrop(dc, w, h);
+                    draw_code_editor_background(&shared, dc, w, h);
+
+                    let pin_r = Rect::new(w - 430.0, 72.0, 350.0, 224.0);
+                    let shadow = dc.CreateSolidColorBrush(&color_rgba(0, 0, 0, 0.42), None).unwrap();
+                    dc.FillRectangle(&D2D_RECT_F { left: pin_r.x + 4.0, top: pin_r.y + 8.0, right: pin_r.right() + 6.0, bottom: pin_r.bottom() + 10.0 }, &shadow);
+                    draw_sunset_photo(&shared, dc, pin_r);
+
+                    let menu = compute_context_menu_layout(
+                        Point::new(pin_r.x + 128.0, pin_r.y + 116.0),
+                        Size::new(w, h),
+                        true,
+                        strings,
+                    );
+                    dc.SetTransform(&Matrix3x2::translation(menu.bounds.x, menu.bounds.y));
+                    let _ = paint_context_menu_contents(&shared, dc, &menu, HoverTarget::CtxLock);
+                    dc.SetTransform(&Matrix3x2::identity());
+                });
+            }
         }
     }
 }

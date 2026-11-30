@@ -1,4 +1,5 @@
 use crate::geometry::{clamp, Geometry, Point, Rect, Size, View, MENU_EDGE_PADDING};
+use crate::i18n::Strings;
 use crate::media::{format_time, VIDEO_SPEEDS};
 
 pub const OPEN_BUTTON_WIDTH: f32 = 290.0;
@@ -61,6 +62,7 @@ pub struct VideoControlsLayout {
     pub dur_time_text: String,
     pub speed_btn: Rect,
     pub speed_text: String,
+    pub volume_label: &'static str,
     pub volume_label_rect: Rect,
     pub volume_track: Rect,
     pub volume_hit: Rect,
@@ -73,6 +75,7 @@ pub struct ContextMenuLayout {
     pub lock_btn: Rect,
     pub close_btn: Rect,
     pub lock_label: &'static str,
+    pub close_label: &'static str,
 }
 
 #[derive(Clone, Debug)]
@@ -111,6 +114,7 @@ pub fn compute_hud_layout(
     video_duration: f64,
     playback_rate: f64,
     volume: f64,
+    strings: &'static Strings,
 ) -> HudLayout {
     let title_text = format!("{}/{} · {}", index + 1, total, file_name);
     let max_hud_w = 760.0f32.min((canvas.w - 36.0).max(200.0));
@@ -162,7 +166,11 @@ pub fn compute_hud_layout(
         let play_w = 28.0;
         let time_w = 46.0;
         let speed_w = 54.0;
-        let vol_lbl_w = 66.0;
+        let vol_lbl_w = if strings.volume.chars().count() > 7 {
+            66.0
+        } else {
+            48.0
+        };
         let vol_slider_w = if inner_w > 540.0 { 104.0 } else { 72.0 };
 
         let fixed_w = play_w + time_w + time_w + speed_w + vol_lbl_w + vol_slider_w + gap * 6.0;
@@ -214,6 +222,7 @@ pub fn compute_hud_layout(
             dur_time_text: format_time(video_duration),
             speed_btn,
             speed_text: speed_label(playback_rate),
+            volume_label: strings.volume,
             volume_label_rect,
             volume_track,
             volume_hit,
@@ -233,7 +242,12 @@ pub fn compute_hud_layout(
     }
 }
 
-pub fn compute_context_menu_layout(anchor: Point, canvas: Size, locked: bool) -> ContextMenuLayout {
+pub fn compute_context_menu_layout(
+    anchor: Point,
+    canvas: Size,
+    locked: bool,
+    strings: &'static Strings,
+) -> ContextMenuLayout {
     let w = CTX_MENU_WIDTH.min((canvas.w - MENU_EDGE_PADDING * 2.0).max(120.0));
     let h = CTX_MENU_BTN_HEIGHT * 2.0 + CTX_MENU_GAP;
 
@@ -244,11 +258,16 @@ pub fn compute_context_menu_layout(anchor: Point, canvas: Size, locked: bool) ->
 
     let bounds = Rect::new(x, y, w, h);
     let lock_btn = Rect::new(x, y, w, CTX_MENU_BTN_HEIGHT);
-    let close_btn = Rect::new(x, y + CTX_MENU_BTN_HEIGHT + CTX_MENU_GAP, w, CTX_MENU_BTN_HEIGHT);
+    let close_btn = Rect::new(
+        x,
+        y + CTX_MENU_BTN_HEIGHT + CTX_MENU_GAP,
+        w,
+        CTX_MENU_BTN_HEIGHT,
+    );
     let lock_label = if locked {
-        "Открепить окно"
+        strings.unpin_window
     } else {
-        "Закрепить поверх окон"
+        strings.pin_window
     };
 
     ContextMenuLayout {
@@ -256,6 +275,7 @@ pub fn compute_context_menu_layout(anchor: Point, canvas: Size, locked: bool) ->
         lock_btn,
         close_btn,
         lock_label,
+        close_label: strings.close,
     }
 }
 

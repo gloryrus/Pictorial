@@ -31,6 +31,7 @@ use crate::geometry::{
     Geometry, OverlaySnapshot, Point, Rect, Size, View, HUD_HIDE_DELAY_MS, MAX_SCALE, MIN_SCALE,
     START_WINDOW_SIZE, WHEEL_ZOOM_SPEED, ZOOM_EPS, ZOOM_SMOOTHING,
 };
+use crate::i18n::Strings;
 use crate::image_loader::{
     rasterize_svg, AsyncImageLoader, ImageFrame, LoadedImage, WM_APP_IMAGE_LOADED,
 };
@@ -106,6 +107,7 @@ pub struct SharedAppContext {
     pub graphics: Rc<SharedGraphics>,
     pub image_loader: AsyncImageLoader,
     pub prefs: RefCell<AppPreferences>,
+    pub strings: &'static Strings,
 }
 
 pub struct ViewerWindow {
@@ -962,7 +964,7 @@ impl ViewerWindow {
                 let fallback = Size::new(420.0, 140.0);
                 self.apply_new_media_size(fallback, false);
                 let _ = self.renderer.render_video_error(
-                    "Не удалось открыть изображение",
+                    self.ctx.strings.err_image_failed,
                     420,
                     140,
                     self.scale_factor,
@@ -1109,7 +1111,7 @@ impl ViewerWindow {
         let err_size = Size::new(460.0, 140.0);
         self.apply_new_media_size(err_size, false);
         let _ = self.renderer.render_video_error(
-            "Формат видео не поддерживается системой",
+            self.ctx.strings.err_video_unsupported,
             460,
             140,
             self.scale_factor,
@@ -1430,9 +1432,12 @@ impl ViewerWindow {
         let area = self.active_work_area(Some(self.view.center));
         let rect = open_button_rect(area, self.canvas);
         let hovered = self.hover == HoverTarget::OpenButton;
-        let _ = self
-            .renderer
-            .render_open_button(rect, hovered, self.scale_factor);
+        let _ = self.renderer.render_open_button(
+            rect,
+            hovered,
+            self.ctx.strings.open_button,
+            self.scale_factor,
+        );
     }
 
     fn rebuild_hud(&mut self) {
@@ -1469,6 +1474,7 @@ impl ViewerWindow {
             self.video_duration,
             rate,
             vol,
+            self.ctx.strings,
         );
         let _ = self.renderer.render_hud(
             &hud,
@@ -1507,7 +1513,8 @@ impl ViewerWindow {
         }
 
         if let Some(anchor) = self.ctx_menu_anchor {
-            let layout = compute_context_menu_layout(anchor, self.canvas, self.locked);
+            let layout =
+                compute_context_menu_layout(anchor, self.canvas, self.locked, self.ctx.strings);
             let _ = self
                 .renderer
                 .render_context_menu(&layout, self.hover, self.scale_factor);
